@@ -190,8 +190,8 @@
                 </button>
                 <button onclick="switchTabSiswa('nilai', this)" class="nav-btn" data-tab="nilai">
                     <i class="ph-bold ph-exam text-lg shrink-0"></i> 
-                    <span class="nav-label">Nilai Sumatif</span>
-                    <span class="nav-tooltip">Nilai Sumatif</span>
+                    <span class="nav-label">Rekap Nilai</span>
+                    <span class="nav-tooltip">Rekap Nilai</span>
                 </button>
             </nav>
 
@@ -409,11 +409,15 @@
 
                 <!-- TAB 3: NILAI SUMATIF (DINAMIS DARI DATABASE) -->
                 <div id="nilai" class="tab-content">
-                    <div class="flex flex-col md:flex-row md:justify-between md:items-end mb-3 md:mb-5 gap-1.5">
+                    <div class="flex flex-col md:flex-row md:justify-between md:items-end mb-3 md:mb-4 gap-2">
                         <div>
                             <h2 class="text-lg md:text-xl font-black text-textPrimary tracking-tight mb-0.5">Rekap Nilai Sumatif</h2>
                             <p class="text-textSecondary text-[10px] md:text-xs font-bold" id="info-asesmen">Memuat data...</p>
                         </div>
+                    </div>
+                    <!-- Tab Periode: ASTS 1, ASAS 1, ASTS 2, ASAS 2 -->
+                    <div id="nilai-period-tabs" class="flex items-center gap-2 bg-surface p-1.5 rounded-2xl border border-border/60 shadow-sm mb-4 overflow-x-auto no-scrollbar">
+                        <!-- Rendered dynamically -->
                     </div>
                     <div id="nilai-container" class="grid grid-cols-1 sm:grid-cols-2 gap-3 md:gap-4">
                         <!-- Data Nilai Akan Dimuat Di Sini -->
@@ -431,7 +435,7 @@
             </button>
             <button onclick="switchTabSiswa('lms', this)" class="mobile-nav-btn flex flex-col items-center p-2 rounded-xl transition-all min-w-[64px] text-slate-400 hover:text-slate-600" data-tab="lms">
                 <i class="ph-bold ph-books text-xl mb-1"></i>
-                <span class="text-[9px] font-bold tracking-wider">Jurnal</span>
+                <span class="text-[9px] font-bold tracking-wider">Modul</span>
             </button>
             <button onclick="switchTabSiswa('nilai', this)" class="mobile-nav-btn flex flex-col items-center p-2 rounded-xl transition-all min-w-[64px] text-slate-400 hover:text-slate-600" data-tab="nilai">
                 <i class="ph-bold ph-exam text-xl mb-1"></i>
@@ -921,7 +925,7 @@
             // Update active state in sidebar
             const navBtns = document.getElementById('main-nav-container').querySelectorAll('.nav-btn');
             navBtns.forEach(b => {
-                if(b.dataset.tab === tabId) b.classList.add('active');
+                b.classList.toggle('active', b.dataset.tab === tabId);
             });
 
             // Update mobile bottom nav
@@ -936,6 +940,7 @@
             });
             
             let targetBtn;
+            if (tabId === 'beranda') targetBtn = navBtns[0];
             if (tabId === 'lms') targetBtn = navBtns[1]; 
             if (tabId === 'nilai') targetBtn = navBtns[2]; 
             
@@ -944,11 +949,17 @@
             }
         }
         
-        function bukaModalRemedial(mapel, instruksi_base64) {
-            document.getElementById('modal-remedial-mapel').innerText = `Remedial: ${mapel}`;
+        function bukaModalRemedial(mapelEncoded, instruksi_base64, nilaiSiswa = null, kktp = null) {
+            let mapel = String(mapelEncoded || 'Tugas Remedial');
+            try { mapel = decodeURIComponent(mapel); } catch(e) {}
+            const subtitle = (nilaiSiswa !== null && kktp !== null) ? ` (Nilai: ${nilaiSiswa} • KKTP: ${kktp})` : '';
+            document.getElementById('modal-remedial-mapel').innerText = `Remedial: ${mapel}${subtitle}`;
             let parsedInstruksi = "Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.";
             try {
-                parsedInstruksi = decodeURIComponent(escape(atob(instruksi_base64)));
+                if (instruksi_base64 && typeof instruksi_base64 === 'string') {
+                    const decoded = decodeURIComponent(escape(atob(instruksi_base64)));
+                    if (decoded && decoded.trim()) parsedInstruksi = decoded;
+                }
             } catch(e) {}
             document.getElementById('modal-remedial-instruksi').innerText = parsedInstruksi;
             
@@ -960,6 +971,7 @@
             content.classList.remove('scale-95');
             content.classList.add('scale-100');
         }
+        window.bukaModalRemedial = bukaModalRemedial;
         
         function tutupModalRemedial() {
             const modal = document.getElementById('modal-remedial');
@@ -1143,7 +1155,314 @@
             }
         }, err => console.warn('[LOGIN] onSnapshot info offline/lambat:', err));
 
-        window.bukaModalRemedial = window.bukaModalRemedial;
+        const STUDENT_PERIODS = [
+            { id: 'asts_1', short: 'ASTS 1', label: 'ASTS 1', sub: 'Smt 1', tipe: 'Asesmen Sumatif Tengah Semester', semester: '1 (GANJIL)' },
+            { id: 'asas_1', short: 'ASAS 1', label: 'ASAS 1', sub: 'Smt 1', tipe: 'Asesmen Sumatif Akhir Semester', semester: '1 (GANJIL)' },
+            { id: 'asts_2', short: 'ASTS 2', label: 'ASTS 2', sub: 'Smt 2', tipe: 'Asesmen Sumatif Tengah Semester', semester: '2 (GENAP)' },
+            { id: 'asas_2', short: 'ASAS 2', label: 'ASAS 2', sub: 'Smt 2', tipe: 'Asesmen Sumatif Akhir Semester', semester: '2 (GENAP)' }
+        ];
+
+        const LEGACY_SUBJECTS = [
+            { id: 'pai', label: 'PAIBP' }, { id: 'pancasila', label: 'Pancasila' }, { id: 'ipas', label: 'IPAS' },
+            { id: 'mtk', label: 'Matematika' }, { id: 'bind', label: 'B. Indonesia' }, { id: 'bing', label: 'B. Inggris' },
+            { id: 'bsun', label: 'B. Sunda' }, { id: 'pjok', label: 'PJOK' }, { id: 'seni', label: 'Seni Budaya' }
+        ];
+
+        const escapeHtmlSiswa = (str) => String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
+        const toBase64Utf8 = (str) => {
+            try { return btoa(unescape(encodeURIComponent(String(str || '')))); }
+            catch (e) { return ''; }
+        };
+
+        const roundScore1 = (num) => Math.round((num + Number.EPSILON) * 10) / 10;
+
+        const formatScoreNum = (num) => {
+            if (num === null || num === undefined || Number.isNaN(num)) return '-';
+            const r = roundScore1(num);
+            return r % 1 === 0 ? r.toFixed(0) : r.toFixed(1).replace(/\.0$/, '');
+        };
+
+        const isValidScoreVal = (v) => v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v));
+
+        const inferStudentPeriodId = (cfg) => {
+            if (cfg?.period_id && STUDENT_PERIODS.some(p => p.id === cfg.period_id)) return cfg.period_id;
+            if (cfg?.active_period && STUDENT_PERIODS.some(p => p.id === cfg.active_period)) return cfg.active_period;
+            const sem = String(cfg?.semester || '').toUpperCase();
+            const tipe = String(cfg?.tipe_asesmen || '').toLowerCase();
+            const isSmt2 = sem.includes('2') || sem.includes('GENAP');
+            const isTengah = tipe.includes('tengah') || tipe.includes('asts') || tipe.includes('pts');
+            if (isSmt2) return isTengah ? 'asts_2' : 'asas_2';
+            return isTengah ? 'asts_1' : 'asas_1';
+        };
+
+        const resolvePeriodScores = (userData, periodId, teacherConfig = null) => {
+            const periodDef = STUDENT_PERIODS.find(p => p.id === periodId) || STUDENT_PERIODS[0];
+            const pData = userData?.nilai_per_periode?.[periodId];
+            const teacherPeriodCfg = teacherConfig?.period_configs?.[periodId] || {};
+            const metaTop = userData?._nilai_meta || {};
+
+            const legacyPid = teacherConfig?.legacy_period
+                || metaTop.active_period
+                || inferStudentPeriodId(metaTop.semester || metaTop.tipe_asesmen ? metaTop : teacherConfig);
+
+            const useLegacyTopLevel = !pData && (periodId === legacyPid);
+
+            const pMeta = pData?.meta || {};
+            const subjectsSource = (Array.isArray(pMeta.subjects) && pMeta.subjects.length)
+                ? pMeta.subjects
+                : (Array.isArray(teacherConfig?.subjects) && teacherConfig.subjects.length)
+                    ? teacherConfig.subjects
+                    : (Array.isArray(metaTop.subjects) && metaTop.subjects.length)
+                        ? metaTop.subjects
+                        : LEGACY_SUBJECTS.filter(s => Object.prototype.hasOwnProperty.call(userData || {}, s.id));
+
+            const semesterLabel = pMeta.semester || teacherPeriodCfg.semester || (useLegacyTopLevel ? (metaTop.semester || teacherConfig?.semester) : '') || periodDef.semester;
+            const tahunAjaranLabel = pMeta.tahun_ajaran || metaTop.tahun_ajaran || teacherConfig?.tahun_ajaran || '2025/2026';
+            const tipeAsesmenLabel = pMeta.tipe_asesmen || teacherPeriodCfg.tipe_asesmen || (useLegacyTopLevel ? (metaTop.tipe_asesmen || teacherConfig?.tipe_asesmen) : '') || periodDef.tipe;
+            const instruksiGlobal = pMeta.instruksi_remedial_global
+                || teacherPeriodCfg.instruksi_remedial_global
+                || metaTop.instruksi_remedial_global
+                || teacherConfig?.instruksi_remedial_global
+                || 'Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.';
+
+            let hasAnyScore = false;
+            const items = subjectsSource.map(sub => {
+                const subId = sub.id;
+                const labelSub = sub.label || sub.id;
+                const idealRaw = parseFloat(sub.skor_ideal || teacherPeriodCfg?.skor_ideal?.[subId] || teacherConfig?.skor_ideal?.[subId] || 100);
+                const ideal = idealRaw > 0 && !Number.isNaN(idealRaw) ? idealRaw : 100;
+                const kktpRaw = parseFloat(sub.kktp || teacherPeriodCfg?.kktp?.[subId] || teacherConfig?.kktp?.[subId] || 75);
+                const kktp = !Number.isNaN(kktpRaw) ? kktpRaw : 75;
+                const instruksiMapel = sub.instruksi_remedial
+                    || teacherPeriodCfg?.instruksi_remedial?.[subId]
+                    || teacherConfig?.instruksi_remedial?.[subId]
+                    || instruksiGlobal;
+
+                let baseScore = null;
+                let remScore = null;
+                let pengScore = null;
+
+                if (pData) {
+                    const preCalc = pData.calculated?.[subId];
+                    const rawVal = pData.raw?.[subId];
+                    if (isValidScoreVal(preCalc)) {
+                        baseScore = roundScore1(Number(preCalc));
+                    } else if (isValidScoreVal(rawVal)) {
+                        baseScore = roundScore1((Number(rawVal) / ideal) * 100);
+                    }
+
+                    const remRaw = pData.remedial?.[subId];
+                    const pengRaw = pData.pengayaan?.[subId];
+                    const preFinal = pData.final?.[subId];
+
+                    if (baseScore !== null && isValidScoreVal(remRaw)) {
+                        remScore = isValidScoreVal(preFinal) ? roundScore1(Number(preFinal)) : roundScore1((Number(remRaw) / ideal) * 100);
+                    } else if (baseScore !== null && isValidScoreVal(pengRaw)) {
+                        pengScore = isValidScoreVal(preFinal) ? roundScore1(Number(preFinal)) : roundScore1((Number(pengRaw) / ideal) * 100);
+                    }
+                } else if (useLegacyTopLevel) {
+                    const rawVal = userData?.[subId];
+                    if (isValidScoreVal(rawVal)) {
+                        baseScore = roundScore1((Number(rawVal) / ideal) * 100);
+                        const remRaw = userData?.remedial?.[subId];
+                        const pengRaw = userData?.pengayaan?.[subId];
+                        if (isValidScoreVal(remRaw)) {
+                            remScore = roundScore1((Number(remRaw) / ideal) * 100);
+                        } else if (isValidScoreVal(pengRaw)) {
+                            pengScore = roundScore1((Number(pengRaw) / ideal) * 100);
+                        }
+                    }
+                }
+
+                if (baseScore !== null) hasAnyScore = true;
+
+                return {
+                    subId,
+                    labelSub,
+                    kktp,
+                    instruksiMapel,
+                    baseScore,
+                    remScore,
+                    pengScore
+                };
+            });
+
+            return {
+                periodDef,
+                semesterLabel,
+                tahunAjaranLabel,
+                tipeAsesmenLabel,
+                hasAnyScore,
+                items
+            };
+        };
+
+        window.pilihPeriodeNilai = (periodId) => {
+            window._activeStudentPeriod = periodId;
+            if (window._currentStudentData) {
+                renderNilaiSiswa(window._currentStudentData, window._teacherNilaiConfig || null);
+            }
+        };
+
+        function renderNilaiSiswa(userData, teacherConfig = null) {
+            const nilaiContainer = document.getElementById('nilai-container');
+            const periodTabsEl = document.getElementById('nilai-period-tabs');
+            const infoAsesmen = document.getElementById('info-asesmen');
+            if (!nilaiContainer) return;
+
+            const resolvedMap = {};
+            STUDENT_PERIODS.forEach(p => {
+                resolvedMap[p.id] = resolvePeriodScores(userData, p.id, teacherConfig);
+            });
+
+            if (!window._activeStudentPeriod || !STUDENT_PERIODS.some(p => p.id === window._activeStudentPeriod)) {
+                const preferred = userData?._nilai_meta?.active_period || teacherConfig?.active_period;
+                const firstWithScores = STUDENT_PERIODS.find(p => resolvedMap[p.id].hasAnyScore)?.id;
+                window._activeStudentPeriod = (preferred && resolvedMap[preferred]?.hasAnyScore)
+                    ? preferred
+                    : (firstWithScores || preferred || 'asts_1');
+            }
+
+            const activePid = window._activeStudentPeriod;
+            const current = resolvedMap[activePid];
+
+            if (periodTabsEl) {
+                periodTabsEl.innerHTML = STUDENT_PERIODS.map(p => {
+                    const isActive = p.id === activePid;
+                    const hasData = resolvedMap[p.id].hasAnyScore;
+                    return `
+                        <button type="button" onclick="window.pilihPeriodeNilai('${p.id}')"
+                            class="px-3.5 py-2 rounded-xl text-[11px] font-bold uppercase whitespace-nowrap transition-all flex items-center gap-1.5 ${isActive ? 'bg-accent text-white shadow-sm' : 'bg-slate-50 text-textSecondary hover:bg-slate-100 hover:text-textPrimary'}">
+                            <span>${p.label}</span>
+                            ${hasData ? `<span class="w-1.5 h-1.5 rounded-full ${isActive ? 'bg-secondary' : 'bg-emerald-500'}"></span>` : ''}
+                        </button>`;
+                }).join('');
+            }
+
+            if (infoAsesmen) {
+                infoAsesmen.textContent = `${current.periodDef.short} • ${current.tipeAsesmenLabel} • Semester ${current.semesterLabel} • TA ${current.tahunAjaranLabel}`;
+            }
+
+            if (!current.items.length || !current.hasAnyScore) {
+                nilaiContainer.innerHTML = `
+                    <div class="sm:col-span-2 bg-blue-50/70 border border-blue-100 rounded-2xl p-4 mb-1">
+                        <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Periode Penilaian</p><p class="text-xs font-black text-blue-800">${current.periodDef.short} • ${current.tipeAsesmenLabel}</p></div>
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Semester</p><p class="text-xs font-black text-blue-800">${current.semesterLabel}</p></div>
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Tahun Ajaran</p><p class="text-xs font-black text-blue-800">${current.tahunAjaranLabel}</p></div>
+                        </div>
+                    </div>
+                    <div class="glass-card p-6 md:p-8 rounded-[1.2rem] shadow-sm text-center text-textSecondary text-xs font-bold sm:col-span-2">
+                        <i class="ph-bold ph-exam text-2xl text-slate-300 block mb-2"></i>
+                        Belum ada nilai ${current.periodDef.short} yang diinput oleh guru untuk Anda.
+                    </div>`;
+                return;
+            }
+
+            const gradedItems = current.items.filter(it => it.baseScore !== null);
+            const avgNilai = gradedItems.length
+                ? gradedItems.reduce((acc, it) => acc + (it.remScore ?? it.pengScore ?? it.baseScore), 0) / gradedItems.length
+                : null;
+            const tuntasItems = gradedItems.filter(it => (it.remScore ?? it.pengScore ?? it.baseScore) >= it.kktp).length;
+
+            let htmlNilai = `
+                <div class="sm:col-span-2 bg-blue-50 border border-blue-100 rounded-2xl p-4 mb-1">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Periode</p><p class="text-xs font-black text-blue-800">${current.periodDef.short} • ${current.tipeAsesmenLabel}</p></div>
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Semester</p><p class="text-xs font-black text-blue-800">${current.semesterLabel}</p></div>
+                            <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Tahun Ajaran</p><p class="text-xs font-black text-blue-800">${current.tahunAjaranLabel}</p></div>
+                        </div>
+                        <div class="flex items-center gap-3">
+                            <div class="bg-white/80 border border-blue-100 rounded-xl px-3 py-1.5 text-center">
+                                <p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Rata-Rata</p>
+                                <p class="text-sm font-black text-blue-800">${formatScoreNum(avgNilai)}</p>
+                            </div>
+                            <div class="bg-white/80 border border-blue-100 rounded-xl px-3 py-1.5 text-center">
+                                <p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Tuntas KKTP</p>
+                                <p class="text-sm font-black text-emerald-600">${tuntasItems} / ${gradedItems.length}</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>`;
+
+            current.items.forEach(item => {
+                const { subId, labelSub, kktp, instruksiMapel, baseScore, remScore, pengScore } = item;
+                const isBelumDiinput = baseScore === null;
+                const hasFinalOverride = remScore !== null || pengScore !== null;
+                const isPengayaan = pengScore !== null;
+                const effectiveScore = remScore ?? pengScore ?? baseScore;
+                const isStillRemedial = !isBelumDiinput && effectiveScore < kktp;
+                const isRemedialTuntas = !isBelumDiinput && remScore !== null && remScore >= kktp;
+
+                let statusBadge = '<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-textSecondary border border-slate-200 inline-flex items-center gap-1"><i class="ph-bold ph-minus-circle"></i> Belum Ada Nilai</span>';
+                if (!isBelumDiinput) {
+                    if (isStillRemedial) {
+                        const instrB64 = toBase64Utf8(instruksiMapel);
+                        statusBadge = `<button type="button" onclick="window.bukaModalRemedial('${encodeURIComponent(labelSub)}', '${instrB64}', ${formatScoreNum(effectiveScore)}, ${kktp})" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-error/10 text-error border border-error/20 inline-flex items-center gap-1 hover:bg-error hover:text-white transition-all shadow-sm"><i class="ph-bold ph-warning-circle"></i> Remedial (Klik)</button>`;
+                    } else if (isRemedialTuntas) {
+                        statusBadge = `<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-500/10 text-blue-600 border border-blue-500/20 inline-flex items-center gap-1"><i class="ph-bold ph-check-circle"></i> Remedial Tuntas</span>`;
+                    } else if (isPengayaan) {
+                        statusBadge = `<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-500/10 text-purple-600 border border-purple-500/20 inline-flex items-center gap-1"><i class="ph-bold ph-star"></i> Pengayaan</span>`;
+                    } else {
+                        statusBadge = '<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-success/10 text-success border border-success/20 inline-flex items-center gap-1"><i class="ph-bold ph-check-circle"></i> Tuntas (Selesai)</span>';
+                    }
+                }
+
+                htmlNilai += `
+                <div class="glass-card p-4 md:p-5 rounded-2xl relative overflow-hidden flex flex-col justify-between hover:shadow-md transition-all border border-border/40">
+                    <div class="flex justify-between items-start relative z-10">
+                        <div>
+                            <span class="text-[8px] md:text-[9px] font-bold text-textSecondary uppercase tracking-widest block mb-0.5">Nilai Akhir • KKTP ${kktp}</span>
+                            <h4 class="font-black text-textPrimary text-sm md:text-base leading-tight pr-6">${escapeHtmlSiswa(labelSub)}</h4>
+                        </div>
+                    </div>
+                    <div class="flex items-baseline gap-2 relative z-10 mt-3 md:mt-4">
+                        <span class="text-3xl md:text-4xl font-black ${isBelumDiinput ? 'text-textSecondary/50' : (isStillRemedial ? 'text-error' : 'text-success')} tracking-tighter drop-shadow-sm">${isBelumDiinput ? '-' : formatScoreNum(effectiveScore)}</span>
+                        ${hasFinalOverride && !isBelumDiinput ? `<span class="text-xs md:text-sm font-bold text-textSecondary line-through opacity-60">${formatScoreNum(baseScore)}</span>` : ''}
+                        <span class="text-[10px] md:text-xs font-bold text-textSecondary">/ 100</span>
+                    </div>
+                    <div class="mt-3 relative z-10">
+                        ${statusBadge}
+                    </div>
+                </div>`;
+            });
+
+            nilaiContainer.innerHTML = htmlNilai;
+        }
+
+        async function fetchTeacherConfigForClass(kelas) {
+            if (!kelas) return null;
+            try {
+                const guruSnap = await Promise.race([
+                    getDocs(collection(db, 'artifacts', 'sd-negeri-pasirmae-1', 'public', 'data', 'guru')),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+                ]);
+                let matchedUsername = null;
+                const targetKelas = String(kelas).trim().toLowerCase();
+                guruSnap.forEach(d => {
+                    const g = d.data() || {};
+                    if (String(g.kelas || '').trim().toLowerCase() === targetKelas && g.username) {
+                        matchedUsername = g.username;
+                    }
+                });
+                if (!matchedUsername) return null;
+                const cfgSnap = await Promise.race([
+                    getDoc(doc(db, 'artifacts', 'sd-negeri-pasirmae-1', 'public', 'data', `settings_guru_${matchedUsername}`, 'config')),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000))
+                ]);
+                return cfgSnap.exists() ? cfgSnap.data() : null;
+            } catch (e) {
+                console.warn('[SISWA] Gagal memuat konfigurasi guru fallback:', e);
+                return null;
+            }
+        }
 
         async function muatDataSiswa(userData) {
             // Selalu ambil dokumen siswa terbaru agar nilai yang baru disimpan guru
@@ -1161,13 +1480,14 @@
                         };
                         const saved = JSON.parse(localStorage.getItem('siswaSessionInfo') || '{}');
                         localStorage.setItem('siswaSessionInfo', JSON.stringify({ data: userData, expiresAt: saved.expiresAt || (Date.now() + 86400000) }));
-                        // Sinkronkan identitas header setelah refresh.
                         tampilkanIdentitasSiswa(userData);
                     }
                 }
             } catch (refreshErr) {
                 console.warn('[SISWA] Gagal refresh data siswa, memakai cache sesi:', refreshErr);
             }
+
+            window._currentStudentData = userData;
 
             const lmsContainer = document.getElementById('lms-container');
             const nilaiContainer = document.getElementById('nilai-container');
@@ -1176,20 +1496,38 @@
             nilaiContainer.innerHTML = '<div class="py-8 text-center md:col-span-2"><i class="ph-bold ph-spinner animate-spin text-2xl md:text-3xl text-primary inline-block"></i><p class="mt-2 text-textSecondary font-bold text-xs">Memuat rekap nilai...</p></div>';
 
             try {
-                // 1. Render LMS Modul
+                // 1. Render LMS Modul & ambil konfigurasi guru (untuk fallback skor_ideal/KKTP) secara paralel
                 const modRef = collection(db, 'artifacts', 'sd-negeri-pasirmae-1', 'public', 'data', 'lms_modules');
-                const modSnap = await getDocs(modRef);
+                const [modSnap, teacherConfig] = await Promise.all([
+                    getDocs(modRef),
+                    fetchTeacherConfigForClass(userData.kelas)
+                ]);
+
+                window._teacherNilaiConfig = teacherConfig;
+
+                if ((!userData._nilai_meta?.semester || !userData._nilai_meta?.tahun_ajaran) && teacherConfig) {
+                    tampilkanIdentitasSiswa({
+                        ...userData,
+                        _nilai_meta: {
+                            ...(userData._nilai_meta || {}),
+                            semester: userData._nilai_meta?.semester || teacherConfig.semester,
+                            tahun_ajaran: userData._nilai_meta?.tahun_ajaran || teacherConfig.tahun_ajaran
+                        }
+                    });
+                }
+
                 let htmlModul = '';
-                
+                window.modulDataMap = {};
                 modSnap.forEach(docSnap => {
-                    const m = docSnap.data();
-                    const isForUserClass = String(m.kelas) === String(userData.kelas) || m.kelas === 'Semua';
+                    const m = { id: docSnap.id, ...(docSnap.data() || {}) };
+                    const isForUserClass = String(m.kelas || '').trim().toLowerCase() === String(userData.kelas || '').trim().toLowerCase() || m.kelas === 'Semua';
                     if (isForUserClass) {
+                        window.modulDataMap[docSnap.id] = m;
                         const dl = m.deadline ? new Date(m.deadline).toLocaleDateString('id-ID', {day: 'numeric', month: 'short', year:'numeric'}) : '-';
                         
                         let badgeTipe = '<span class="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-[9px] font-bold">Materi</span>';
                         let actionHtml = '';
-                        let descHtml = m.deskripsi ? `<p class="text-xs text-textSecondary mt-1 line-clamp-2">${m.deskripsi}</p>` : '';
+                        let descHtml = m.deskripsi ? `<p class="text-xs text-textSecondary mt-1 line-clamp-2">${escapeHtmlSiswa(m.deskripsi)}</p>` : '';
                         let deadlineHtml = '';
 
                         if (m.tipe === 'tugas' || m.tipe === 'ujian') {
@@ -1205,18 +1543,21 @@
                                         el.innerHTML = '<span class="text-success font-bold text-xs flex items-center gap-1"><i class="ph-bold ph-check-circle"></i> Selesai Dikerjakan</span>';
                                     } else {
                                         if (isUjian) {
-                                            el.innerHTML = `<button onclick="window.bukaModalUjian('${m.id}', '${m.judul}')" class="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-xs hover:bg-purple-700 transition-colors shadow-sm">Kerjakan Ujian</button>`;
+                                            el.innerHTML = `<button onclick="window.bukaModulDetail('${m.id}')" class="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-xs hover:bg-purple-700 transition-colors shadow-sm">Kerjakan Ujian</button>`;
                                         } else {
-                                            el.innerHTML = `<button onclick="window.bukaModalTugas('${m.id}', '${m.judul}')" class="px-3 py-1.5 bg-primary text-white rounded-lg font-bold text-xs hover:bg-primary/90 transition-colors shadow-sm">Kumpulkan Tugas</button>`;
+                                            el.innerHTML = `<button onclick="window.bukaModulDetail('${m.id}')" class="px-3 py-1.5 bg-accent text-white rounded-lg font-bold text-xs hover:opacity-90 transition-colors shadow-sm">Kumpulkan Tugas</button>`;
                                         }
                                     }
                                 }
                             });
                             
                             actionHtml = `<div id="btn-sub-${m.id}" class="mt-2 text-right"><span class="text-xs text-textSecondary font-medium">Memeriksa status...</span></div>`;
+                        } else if (m.tipe === 'video' && (m.tautan || m.link)) {
+                            window.modulDataMap[docSnap.id].link = m.link || m.tautan;
+                            actionHtml = `<div class="mt-2 text-right"><button onclick="window.bukaVideo('${m.id}')" class="px-3 py-1.5 bg-rose-50 text-rose-600 rounded-lg font-bold text-xs hover:bg-rose-100 transition-colors inline-flex items-center gap-1"><i class="ph-bold ph-youtube-logo"></i> Tonton Video</button></div>`;
                         } else {
-                            if (m.tautan || m.fileUrl) {
-                                const url = m.tautan || m.fileUrl;
+                            if (m.tautan || m.fileUrl || m.link) {
+                                const url = m.tautan || m.fileUrl || m.link;
                                 actionHtml = `<div class="mt-2 text-right"><a href="${url}" target="_blank" class="px-3 py-1.5 bg-blue-50 text-blue-600 rounded-lg font-bold text-xs hover:bg-blue-100 transition-colors inline-flex items-center gap-1"><i class="ph-bold ph-book-open"></i> Buka Materi</a></div>`;
                             }
                         }
@@ -1226,11 +1567,11 @@
                             <div>
                                 <div class="flex items-center gap-2">
                                     ${badgeTipe}
-                                    <h4 class="font-bold text-textPrimary text-sm">${m.judul}</h4>
+                                    <h4 class="font-bold text-textPrimary text-sm">${escapeHtmlSiswa(m.judul)}</h4>
                                 </div>
                                 <div class="flex gap-2 items-center mt-1 mb-0.5">
-                                    <span class="text-[9px] md:text-[10px] bg-slate-100 text-textSecondary font-bold px-1.5 py-0.5 rounded border border-slate-200 uppercase">${m.tipe || 'materi'}</span>
-                                    <span class="text-[9px] md:text-[10px] text-textSecondary font-bold">${m.mapel || '-'}</span>
+                                    <span class="text-[9px] md:text-[10px] bg-slate-100 text-textSecondary font-bold px-1.5 py-0.5 rounded border border-slate-200 uppercase">${escapeHtmlSiswa(m.tipe || 'materi')}</span>
+                                    <span class="text-[9px] md:text-[10px] text-textSecondary font-bold">${escapeHtmlSiswa(m.mapel || '-')}</span>
                                 </div>
                                 ${deadlineHtml}
                                 ${descHtml}
@@ -1241,104 +1582,8 @@
                 });
                 lmsContainer.innerHTML = htmlModul || '<div class="text-center text-textSecondary py-8">Belum ada modul tersedia.</div>';
 
-                // 2. Render Nilai
-                // Gunakan metadata yang ditulis oleh Portal Olah Nilai.
-                // Ini menghilangkan ketergantungan pada settings/global yang sebelumnya
-                // dapat berbeda dengan konfigurasi guru yang menyimpan nilai.
-                const nilaiMeta = userData._nilai_meta || {};
-                const legacySubjects = [
-                    {id:'pai',label:'PAIBP'},{id:'pancasila',label:'Pancasila'},{id:'ipas',label:'IPAS'},
-                    {id:'mtk',label:'Matematika'},{id:'bind',label:'B. Indonesia'},{id:'bing',label:'B. Inggris'},
-                    {id:'bsun',label:'B. Sunda'},{id:'pjok',label:'PJOK'},{id:'seni',label:'Seni Budaya'}
-                ];
-                const subjectsNilai = Array.isArray(nilaiMeta.subjects) && nilaiMeta.subjects.length
-                    ? nilaiMeta.subjects
-                    : legacySubjects.filter(s => Object.prototype.hasOwnProperty.call(userData, s.id));
-
-                let htmlNilai = '';
-                if (subjectsNilai.length) {
-                    const semesterLabel = nilaiMeta.semester || 'Belum disinkronkan';
-                    const tahunAjaranLabel = nilaiMeta.tahun_ajaran || 'Belum disinkronkan';
-                    const tipeAsesmenLabel = nilaiMeta.tipe_asesmen || 'Penilaian';
-                    const infoAsesmen = document.getElementById('info-asesmen');
-                    if (infoAsesmen) infoAsesmen.textContent = `${tipeAsesmenLabel} • Semester ${semesterLabel} • Tahun Ajaran ${tahunAjaranLabel}`;
-                    const sinkronStatus = nilaiMeta.semester && nilaiMeta.tahun_ajaran
-                        ? ''
-                        : '<p class="text-[9px] text-amber-700 font-semibold mt-2">Nilai lama terdeteksi. Identitas semester/tahun ajaran akan tersinkron otomatis saat guru menyimpan nilai kembali.</p>';
-                    htmlNilai += `
-                        <div class="sm:col-span-2 bg-blue-50 border border-blue-100 rounded-2xl p-4 mb-1">
-                            <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
-                                <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Identitas Penilaian</p><p class="text-xs font-black text-blue-800">${tipeAsesmenLabel}</p></div>
-                                <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Semester</p><p class="text-xs font-black text-blue-800">${semesterLabel}</p></div>
-                                <div><p class="text-[8px] uppercase tracking-widest font-bold text-blue-400">Tahun Ajaran</p><p class="text-xs font-black text-blue-800">${tahunAjaranLabel}</p></div>
-                            </div>
-                            ${sinkronStatus}
-                        </div>`;
-                    subjectsNilai.forEach(sub => {
-                        const subId = sub.id;
-                        const labelSub = sub.label || sub.id;
-                        const valRaw = userData[subId];
-                        const val = valRaw !== undefined && valRaw !== null && valRaw !== '' ? parseFloat(valRaw) : null;
-                        const isBelumDiinput = val === null || Number.isNaN(val);
-                        const kktp = parseFloat(sub.kktp || 75);
-                        
-                        let isRemedial = !isBelumDiinput && val < kktp;
-                        let isRemedialTuntas = false;
-                        let hasRemedialScore = false;
-                        let remedialScore = 0;
-                        let displayRemedialScore = '';
-                        let isPengayaan = false;
-
-                        if (userData.remedial && userData.remedial[subId] !== undefined) {
-                            hasRemedialScore = true;
-                            remedialScore = parseFloat(userData.remedial[subId]);
-                            displayRemedialScore = remedialScore;
-                            if (remedialScore >= kktp) isRemedialTuntas = true;
-                        } else if (userData.pengayaan && userData.pengayaan[subId] !== undefined) {
-                            hasRemedialScore = true;
-                            isPengayaan = true;
-                            remedialScore = parseFloat(userData.pengayaan[subId]);
-                            displayRemedialScore = remedialScore;
-                        }
-
-                        let statusBadge = '<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-textSecondary border border-slate-200 inline-flex items-center gap-1"><i class="ph-bold ph-minus-circle"></i> Belum Ada Nilai</span>';
-                        if (!isBelumDiinput) {
-                            if (isRemedial) {
-                                statusBadge = `<button onclick="window.bukaModalRemedial('${labelSub}', ${val}, ${kktp}, false)" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-error/10 text-error border border-error/20 inline-flex items-center gap-1 hover:bg-error hover:text-white transition-all shadow-sm"><i class="ph-bold ph-warning-circle"></i> Remedial (Klik)</button>`;
-                            } else if (isRemedialTuntas) {
-                                statusBadge = `<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-500/10 text-blue-600 border border-blue-500/20 inline-flex items-center gap-1"><i class="ph-bold ph-check-circle"></i> Remedial Tuntas</span>`;
-                            } else if (isPengayaan) {
-                                statusBadge = `<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-purple-500/10 text-purple-600 border border-purple-500/20 inline-flex items-center gap-1"><i class="ph-bold ph-star"></i> Pengayaan</span>`;
-                            } else {
-                                statusBadge = '<span class="px-2.5 py-1 rounded-lg text-xs font-bold bg-success/10 text-success border border-success/20 inline-flex items-center gap-1"><i class="ph-bold ph-check-circle"></i> Tuntas (Selesai)</span>';
-                            }
-                        }
-
-                        htmlNilai += `
-                        <div class="glass-card p-4 md:p-5 rounded-2xl relative overflow-hidden flex flex-col justify-between hover:shadow-md transition-all border border-border/40">
-                            <div class="flex justify-between items-start relative z-10">
-                                <div>
-                                    <span class="text-[8px] md:text-[9px] font-bold text-textSecondary uppercase tracking-widest block mb-0.5">Nilai Akhir</span>
-                                    <h4 class="font-black text-textPrimary text-sm md:text-base leading-tight pr-6">${labelSub}</h4>
-                                </div>
-                            </div>
-                            <div class="flex items-end gap-1.5 relative z-10 mt-3 md:mt-4">
-                                <div class="relative">
-                                    ${hasRemedialScore ? `<span class="absolute -top-4 right-0 text-sm md:text-base font-black text-textSecondary line-through opacity-60">${val}</span>` : ''}
-                                    <span class="text-3xl md:text-4xl font-black ${isBelumDiinput ? 'text-textSecondary/50' : (isRemedial ? 'text-error' : 'text-success')} tracking-tighter drop-shadow-sm">${hasRemedialScore ? displayRemedialScore : (isBelumDiinput ? '-' : val)}</span>
-                                </div>
-                                <span class="text-[10px] md:text-xs font-bold text-textSecondary mb-1 md:mb-1.5">/ 100</span>
-                            </div>
-                            <div class="mt-3 relative z-10">
-                                ${statusBadge}
-                            </div>
-                        </div>`;
-                    });
-                } else {
-                    htmlNilai += `<div class="glass-card p-5 md:p-6 rounded-[1.2rem] shadow-sm text-center text-textSecondary text-xs font-bold md:col-span-2">Belum ada rekap nilai ujian yang diunggah untuk Anda.</div>`;
-                }
-
-                nilaiContainer.innerHTML = htmlNilai || '<div class="glass-card p-5 md:p-6 rounded-[1.2rem] shadow-sm text-center text-textSecondary text-xs font-bold md:col-span-2">Belum ada rekap nilai ujian yang diunggah untuk Anda.</div>';
+                // 2. Render Nilai (Selalu gunakan nilai yang sudah dihitung per periode ASTS 1 / ASAS 1 / ASTS 2 / ASAS 2)
+                renderNilaiSiswa(userData, teacherConfig);
 
             } catch (err) {
                 console.error("Gagal mengambil data", err);

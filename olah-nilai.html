@@ -235,8 +235,8 @@
                 </button>
                 <button onclick="switchView('table')" id="nav-table" class="nav-btn">
                     <i class="ph-bold ph-table text-lg shrink-0"></i>
-                    <span class="nav-label nav-text">Matriks</span>
-                    <span class="nav-tooltip">Matriks</span>
+                    <span class="nav-label nav-text">Rekap Nilai</span>
+                    <span class="nav-tooltip">Rekap Nilai</span>
                 </button>
                 <button onclick="switchView('stats')" id="nav-stats" class="nav-btn">
                     <i class="ph-bold ph-chart-bar text-lg shrink-0"></i>
@@ -354,7 +354,7 @@
             </button>
             <button onclick="switchView('table')" class="mobile-nav-btn flex flex-col items-center p-2 rounded-xl transition-all min-w-[64px] text-slate-400 hover:text-slate-600" data-view="table">
                 <i class="ph-bold ph-table text-xl mb-1"></i>
-                <span class="text-[9px] font-bold tracking-wider">Matriks</span>
+                <span class="text-[9px] font-bold tracking-wider">Rekap</span>
             </button>
             <button onclick="switchView('stats')" class="mobile-nav-btn flex flex-col items-center p-2 rounded-xl transition-all min-w-[56px] text-slate-400 hover:text-slate-600" data-view="stats">
                 <i class="ph-bold ph-chart-bar text-xl mb-1"></i>
@@ -485,6 +485,23 @@
         // Kunci Root Path sesuai dengan database Anda
         const appId = 'sd-negeri-pasirmae-1';
 
+        // ASSESSMENT PERIODS (ASTS 1, ASAS 1, ASTS 2, ASAS 2)
+        const ASSESSMENT_PERIODS = [
+            { id: 'asts_1', short: 'ASTS 1', label: 'ASTS 1 • Semester 1', tipe: 'Asesmen Sumatif Tengah Semester', semester: '1 (GANJIL)' },
+            { id: 'asas_1', short: 'ASAS 1', label: 'ASAS 1 • Semester 1', tipe: 'Asesmen Sumatif Akhir Semester', semester: '1 (GANJIL)' },
+            { id: 'asts_2', short: 'ASTS 2', label: 'ASTS 2 • Semester 2', tipe: 'Asesmen Sumatif Tengah Semester', semester: '2 (GENAP)' },
+            { id: 'asas_2', short: 'ASAS 2', label: 'ASAS 2 • Semester 2', tipe: 'Asesmen Sumatif Akhir Semester', semester: '2 (GENAP)' }
+        ];
+
+        const inferPeriodId = (settings) => {
+            const sem = String(settings?.semester || '').toUpperCase();
+            const tipe = String(settings?.tipe_asesmen || '').toLowerCase();
+            const isSmt2 = sem.includes('2') || sem.includes('GENAP');
+            const isTengah = tipe.includes('tengah') || tipe.includes('asts') || tipe.includes('pts');
+            if (isSmt2) return isTengah ? 'asts_2' : 'asas_2';
+            return isTengah ? 'asts_1' : 'asas_1';
+        };
+
         // STATE MANAGEMENT
         const state = {
             user: null,
@@ -517,6 +534,9 @@
                 kktp: {},
                 instruksi_remedial: {}, // Instruksi khusus per mapel
                 instruksi_remedial_global: "Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.",
+                active_period: '',
+                legacy_period: '',
+                period_configs: {},
                 kepsek: "MASUKKAN NAMA KEPSEK, S.Pd.",
                 nip_kepsek: "198001012000011001",
                 wali_kelas: "",
@@ -524,12 +544,17 @@
             },
 
             currentView: 'dashboard',
+            activePeriod: 'asts_1',
+            rekapViewPeriod: 'asts_1',
+            rekapUseFinalScore: true,
             activeSubjectId: 'pai',
             search: '',
             isCollapsed: false,
             reportSortBy: 'abjad',
             reportColorScale: false,
             reportUseFinalScore: false,
+            settingsLoaded: false,
+            studentsLoaded: false,
             unsubs: [],
             ui: { remedialMin: '', remedialMax: '', remedialAdd: '', pengayaanMin: '', pengayaanMax: '', pengayaanAdd: '' }
         };
@@ -543,6 +568,7 @@
                 if (!state.settings.kktp[s.id]) state.settings.kktp[s.id] = 75;
             });
             if (!state.settings.instruksi_remedial) state.settings.instruksi_remedial = {};
+            if (!state.settings.period_configs) state.settings.period_configs = {};
         };
         syncSubParams();
 
@@ -692,14 +718,17 @@
 
         window.closeConfirm = () => document.getElementById('confirm-modal').classList.add('hidden');
 
-        // --- MATH CALCULATIONS ---
+        // --- MATH CALCULATIONS & PERIOD HELPERS ---
         const calcValue = (score, subId, customSettings = null) => {
             if (score === undefined || score === null || score === '') return 0;
             const refSettings = customSettings || state.settings;
-            const ideal = parseFloat(refSettings.skor_ideal[subId] || 100);
+            const idealRaw = parseFloat(refSettings?.skor_ideal?.[subId] || 100);
+            const ideal = idealRaw > 0 && !isNaN(idealRaw) ? idealRaw : 100;
             const val = (parseFloat(score || 0) / ideal) * 100;
             return isNaN(val) ? 0 : val;
         };
+
+        const roundCalcScore = (num) => Math.round((num + Number.EPSILON) * 10) / 10;
 
         const formatVal = (score, subId, customSettings = null) => {
             if (score === undefined || score === null || score === '') return '-';
@@ -707,11 +736,286 @@
             return val % 1 === 0 ? val.toFixed(0) : val.toFixed(1).replace(/\.0$/, '');
         };
 
-        const getEffectiveRawScore = (student, subId, useFinal = false) => {
-            if (!useFinal) return student[subId];
-            if (student.remedial && student.remedial[subId] !== undefined && student.remedial[subId] !== '') return student.remedial[subId];
-            if (student.pengayaan && student.pengayaan[subId] !== undefined && student.pengayaan[subId] !== '') return student.pengayaan[subId];
-            return student[subId];
+        const getPeriodMetaDef = (periodId) => ASSESSMENT_PERIODS.find(p => p.id === periodId) || ASSESSMENT_PERIODS[0];
+
+        const getLegacyPeriodId = () => state.settings.legacy_period || inferPeriodId(state.settings);
+
+        const getPeriodConfig = (periodId = state.activePeriod) => {
+            const def = getPeriodMetaDef(periodId);
+            const savedCfg = (state.settings.period_configs && state.settings.period_configs[periodId]) || {};
+            const baseIdeal = state.settings.skor_ideal || {};
+            const baseKktp = state.settings.kktp || {};
+            const baseInstr = state.settings.instruksi_remedial || {};
+            const skor_ideal = { ...baseIdeal, ...(savedCfg.skor_ideal || {}) };
+            const kktp = { ...baseKktp, ...(savedCfg.kktp || {}) };
+            const instruksi_remedial = { ...baseInstr, ...(savedCfg.instruksi_remedial || {}) };
+            state.settings.subjects.forEach(s => {
+                if (!skor_ideal[s.id]) skor_ideal[s.id] = 100;
+                if (!kktp[s.id]) kktp[s.id] = 75;
+            });
+            return {
+                ...state.settings,
+                tipe_asesmen: savedCfg.tipe_asesmen || (periodId === state.activePeriod ? state.settings.tipe_asesmen : def.tipe) || def.tipe,
+                semester: savedCfg.semester || def.semester,
+                skor_ideal,
+                kktp,
+                instruksi_remedial,
+                instruksi_remedial_global: savedCfg.instruksi_remedial_global ?? state.settings.instruksi_remedial_global ?? "Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai."
+            };
+        };
+
+        const saveCurrentPeriodToConfig = (periodId = state.activePeriod) => {
+            if (!state.settings.period_configs) state.settings.period_configs = {};
+            const def = getPeriodMetaDef(periodId);
+            state.settings.period_configs[periodId] = {
+                tipe_asesmen: state.settings.tipe_asesmen || def.tipe,
+                semester: state.settings.semester || def.semester,
+                skor_ideal: { ...(state.settings.skor_ideal || {}) },
+                kktp: { ...(state.settings.kktp || {}) },
+                instruksi_remedial: { ...(state.settings.instruksi_remedial || {}) },
+                instruksi_remedial_global: state.settings.instruksi_remedial_global || "Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai."
+            };
+        };
+
+        const applyPeriodToActiveSettings = (periodId) => {
+            const cfg = getPeriodConfig(periodId);
+            state.settings.active_period = periodId;
+            state.settings.semester = cfg.semester;
+            state.settings.tipe_asesmen = cfg.tipe_asesmen;
+            state.settings.skor_ideal = { ...cfg.skor_ideal };
+            state.settings.kktp = { ...cfg.kktp };
+            state.settings.instruksi_remedial = { ...cfg.instruksi_remedial };
+            state.settings.instruksi_remedial_global = cfg.instruksi_remedial_global;
+        };
+
+        const getStudentPeriodRawMap = (student, periodId = state.activePeriod) => {
+            const pData = student?.nilai_per_periode?.[periodId];
+            if (pData && typeof pData === 'object') {
+                return {
+                    raw: pData.raw || {},
+                    remedial: pData.remedial || {},
+                    pengayaan: pData.pengayaan || {}
+                };
+            }
+            if (periodId === getLegacyPeriodId()) {
+                const raw = {};
+                state.settings.subjects.forEach(s => {
+                    if (student && student[s.id] !== undefined) raw[s.id] = student[s.id];
+                });
+                return {
+                    raw,
+                    remedial: (student && student.remedial) || {},
+                    pengayaan: (student && student.pengayaan) || {}
+                };
+            }
+            return { raw: {}, remedial: {}, pengayaan: {} };
+        };
+
+        const getRawScore = (student, subId, periodId = state.activePeriod) => {
+            return getStudentPeriodRawMap(student, periodId).raw[subId];
+        };
+
+        const getEffectiveRawScore = (student, subId, useFinal = false, periodId = state.activePeriod) => {
+            const pMap = getStudentPeriodRawMap(student, periodId);
+            const baseRaw = pMap.raw[subId];
+            if (!useFinal) return baseRaw;
+            if (baseRaw === undefined || baseRaw === null || baseRaw === '') return '';
+            if (pMap.remedial && pMap.remedial[subId] !== undefined && pMap.remedial[subId] !== '') return pMap.remedial[subId];
+            if (pMap.pengayaan && pMap.pengayaan[subId] !== undefined && pMap.pengayaan[subId] !== '') return pMap.pengayaan[subId];
+            return baseRaw;
+        };
+
+        const buildPeriodMetaPayload = (periodId = state.activePeriod) => {
+            const pDef = getPeriodMetaDef(periodId);
+            const cfg = getPeriodConfig(periodId);
+            return {
+                period_id: periodId,
+                period_label: pDef.short,
+                tipe_asesmen: cfg.tipe_asesmen,
+                semester: cfg.semester,
+                tahun_ajaran: state.settings.tahun_ajaran || '2025/2026',
+                instruksi_remedial_global: cfg.instruksi_remedial_global,
+                subjects: state.settings.subjects.map(s => ({
+                    id: s.id,
+                    label: s.label,
+                    skor_ideal: parseFloat(cfg.skor_ideal[s.id] || 100),
+                    kktp: parseFloat(cfg.kktp[s.id] || 75),
+                    instruksi_remedial: cfg.instruksi_remedial?.[s.id] || ''
+                })),
+                updatedAt: Date.now()
+            };
+        };
+
+        const buildStudentPeriodPayload = (student, periodId = state.activePeriod, override = {}) => {
+            const existing = getStudentPeriodRawMap(student, periodId);
+            const raw = { ...existing.raw, ...(override.raw || {}) };
+            const remedial = { ...existing.remedial, ...(override.remedial || {}) };
+            const pengayaan = { ...existing.pengayaan, ...(override.pengayaan || {}) };
+            const cfg = getPeriodConfig(periodId);
+            const calculated = {};
+            const final = {};
+
+            state.settings.subjects.forEach(s => {
+                const rVal = raw[s.id];
+                if (rVal === undefined || rVal === null || rVal === '') {
+                    calculated[s.id] = '';
+                    final[s.id] = '';
+                    if (remedial[s.id] !== undefined) remedial[s.id] = '';
+                    if (pengayaan[s.id] !== undefined) pengayaan[s.id] = '';
+                    return;
+                }
+                calculated[s.id] = roundCalcScore(calcValue(rVal, s.id, cfg));
+                let effRaw = rVal;
+                if (remedial[s.id] !== undefined && remedial[s.id] !== '') {
+                    effRaw = remedial[s.id];
+                } else if (pengayaan[s.id] !== undefined && pengayaan[s.id] !== '') {
+                    effRaw = pengayaan[s.id];
+                }
+                final[s.id] = roundCalcScore(calcValue(effRaw, s.id, cfg));
+            });
+
+            return {
+                raw,
+                remedial,
+                pengayaan,
+                calculated,
+                final,
+                meta: buildPeriodMetaPayload(periodId)
+            };
+        };
+
+        const buildStudentUpdatePayload = (student, periodId = state.activePeriod, override = {}) => {
+            const periodPayload = buildStudentPeriodPayload(student, periodId, override);
+            const activeMeta = buildPeriodMetaPayload(state.activePeriod);
+            const updateObj = {
+                [`nilai_per_periode.${periodId}`]: periodPayload,
+                _nilai_meta: {
+                    ...activeMeta,
+                    active_period: state.activePeriod
+                }
+            };
+            if (periodId === state.activePeriod) {
+                state.settings.subjects.forEach(s => {
+                    updateObj[s.id] = periodPayload.raw[s.id] !== undefined ? periodPayload.raw[s.id] : '';
+                });
+                updateObj.remedial = periodPayload.remedial;
+                updateObj.pengayaan = periodPayload.pengayaan;
+            }
+            return updateObj;
+        };
+
+        let isSyncingStudents = false;
+        const syncStudentsPeriodData = async (forceUpdate = false) => {
+            if (!state.settingsLoaded || !state.studentsLoaded || !state.students.length || !auth.currentUser || isSyncingStudents) return;
+            isSyncingStudents = true;
+            try {
+                const legacyPid = getLegacyPeriodId();
+                const batch = writeBatch(db);
+                let changes = 0;
+
+                state.students.forEach(s => {
+                    const existingActive = s.nilai_per_periode?.[state.activePeriod];
+                    const expectedActive = buildStudentPeriodPayload(s, state.activePeriod);
+                    const needsActiveSync = forceUpdate
+                        || !existingActive
+                        || JSON.stringify(existingActive.calculated || {}) !== JSON.stringify(expectedActive.calculated)
+                        || JSON.stringify(existingActive.final || {}) !== JSON.stringify(expectedActive.final)
+                        || JSON.stringify((existingActive.meta && existingActive.meta.subjects) || []) !== JSON.stringify(expectedActive.meta.subjects)
+                        || (existingActive.meta && existingActive.meta.semester) !== expectedActive.meta.semester
+                        || (existingActive.meta && existingActive.meta.tahun_ajaran) !== expectedActive.meta.tahun_ajaran
+                        || (existingActive.meta && existingActive.meta.tipe_asesmen) !== expectedActive.meta.tipe_asesmen
+                        || (existingActive.meta && existingActive.meta.instruksi_remedial_global) !== expectedActive.meta.instruksi_remedial_global
+                        || !s._nilai_meta
+                        || s._nilai_meta.active_period !== state.activePeriod
+                        || JSON.stringify(s._nilai_meta.subjects || []) !== JSON.stringify(expectedActive.meta.subjects);
+
+                    const needsLegacyBackfill = legacyPid !== state.activePeriod
+                        && !s.nilai_per_periode?.[legacyPid]
+                        && state.settings.subjects.some(sub => s[sub.id] !== undefined && s[sub.id] !== '');
+
+                    if (needsActiveSync || needsLegacyBackfill) {
+                        const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
+                        const payload = buildStudentUpdatePayload(s, state.activePeriod);
+                        if (needsLegacyBackfill) {
+                            payload[`nilai_per_periode.${legacyPid}`] = buildStudentPeriodPayload(s, legacyPid);
+                        }
+                        batch.update(docRef, payload);
+                        changes++;
+                    }
+                });
+
+                if (changes > 0) {
+                    await batch.commit();
+                }
+            } catch (e) {
+                console.warn("Sync period data skipped/retrying:", e);
+            } finally {
+                isSyncingStudents = false;
+            }
+        };
+
+        window.switchPeriod = async (periodId) => {
+            if (!ASSESSMENT_PERIODS.some(p => p.id === periodId)) return;
+            const prevPeriod = state.activePeriod;
+            if (prevPeriod === periodId && state.rekapViewPeriod !== 'all') return;
+
+            saveCurrentPeriodToConfig(prevPeriod);
+            state.activePeriod = periodId;
+            if (state.rekapViewPeriod !== 'all') state.rekapViewPeriod = periodId;
+            applyPeriodToActiveSettings(periodId);
+            syncSubParams();
+            updateHeaderUI();
+            window.renderActiveView();
+
+            if (auth.currentUser && state.user?.username) {
+                try {
+                    await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `settings_guru_${state.user.username}`, 'config'), state.settings);
+                    await syncStudentsPeriodData(true);
+                } catch (e) {
+                    console.error("Gagal menyimpan perpindahan periode:", e);
+                }
+            }
+        };
+
+        window.setRekapPeriod = async (periodId) => {
+            if (periodId === 'all') {
+                state.rekapViewPeriod = 'all';
+                window.renderActiveView();
+                return;
+            }
+            state.rekapViewPeriod = periodId;
+            if (periodId !== state.activePeriod) {
+                await window.switchPeriod(periodId);
+            } else {
+                window.renderActiveView();
+            }
+        };
+
+        window.toggleRekapFinalScore = () => {
+            state.rekapUseFinalScore = !state.rekapUseFinalScore;
+            window.renderActiveView();
+        };
+
+        const renderPeriodSwitcher = (includeAll = false) => {
+            const current = includeAll ? state.rekapViewPeriod : state.activePeriod;
+            return `
+                <div class="flex items-center gap-1.5 bg-surface p-1.5 rounded-2xl shadow-sm border border-border overflow-x-auto no-scrollbar">
+                    ${ASSESSMENT_PERIODS.map(p => {
+                        const active = current === p.id;
+                        return `
+                            <button onclick="${includeAll ? `setRekapPeriod('${p.id}')` : `switchPeriod('${p.id}')`}"
+                                class="px-4 py-2 rounded-xl text-[10px] font-bold uppercase whitespace-nowrap transition-all flex items-center gap-1.5 ${active ? 'bg-primary text-white shadow-soft' : 'bg-background text-textSecondary hover:text-textPrimary hover:bg-border/50'}">
+                                <span>${p.short}</span>
+                                <span class="text-[8px] opacity-75 hidden sm:inline">${p.semester.includes('1') ? 'Smt 1' : 'Smt 2'}</span>
+                            </button>`;
+                    }).join('')}
+                    ${includeAll ? `
+                        <button onclick="setRekapPeriod('all')"
+                            class="px-4 py-2 rounded-xl text-[10px] font-bold uppercase whitespace-nowrap transition-all flex items-center gap-1.5 ${current === 'all' ? 'bg-slate-900 text-white shadow-soft' : 'bg-background text-textSecondary hover:text-textPrimary hover:bg-border/50'}">
+                            <i class="ph-bold ph-stack text-xs"></i>
+                            <span>Semua Periode</span>
+                        </button>` : ''}
+                </div>`;
         };
 
         // --- SYNC DATA LISTENERS ---
@@ -720,13 +1024,15 @@
 
             state.unsubs.forEach(u => u());
             state.unsubs = [];
-
-
+            state.settingsLoaded = false;
+            state.studentsLoaded = false;
 
             const studentUnsub = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'siswa'), (snap) => {
                 state.students = snap.docs
                     .map(d => ({ id: d.id, ...d.data() }))
                     .filter(s => (s.kelas || "").toLowerCase() === state.user.kelas.toLowerCase());
+                state.studentsLoaded = true;
+                syncStudentsPeriodData(false);
                 
                 if (state.currentView !== 'arsip') {
                     window.renderActiveView();
@@ -748,11 +1054,28 @@
                 if (!state.settings.nip_wali) state.settings.nip_wali = state.user.nip;
                 if (!state.settings.instruksi_remedial_global) state.settings.instruksi_remedial_global = "Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.";
 
+                const inferred = inferPeriodId(state.settings);
+                if (!state.settings.legacy_period) state.settings.legacy_period = inferred;
+                const resolvedActive = ASSESSMENT_PERIODS.some(p => p.id === state.settings.active_period)
+                    ? state.settings.active_period
+                    : inferred;
+                state.activePeriod = resolvedActive;
+                if (state.rekapViewPeriod !== 'all') state.rekapViewPeriod = resolvedActive;
+
+                if (!state.settings.period_configs) state.settings.period_configs = {};
+                if (!state.settings.period_configs[resolvedActive]) {
+                    saveCurrentPeriodToConfig(resolvedActive);
+                } else {
+                    applyPeriodToActiveSettings(resolvedActive);
+                }
+
                 const instruksiEl = document.getElementById('setting-instruksi-global');
                 if (instruksiEl) instruksiEl.value = state.settings.instruksi_remedial_global;
 
                 syncSubParams();
+                state.settingsLoaded = true;
                 updateHeaderUI();
+                syncStudentsPeriodData(false);
                 if (state.currentView !== 'arsip') {
                     window.renderActiveView();
                 }
@@ -761,8 +1084,9 @@
         };
 
         const updateHeaderUI = () => {
+            const pDef = getPeriodMetaDef(state.activePeriod);
             document.getElementById('header-judul').textContent = state.settings.judul;
-            document.getElementById('header-subtitle').textContent = `${state.settings.tipe_asesmen}   SMT ${state.settings.semester.split(' ')[0]}   TA ${state.settings.tahun_ajaran}`;
+            document.getElementById('header-subtitle').textContent = `${pDef.short} • ${state.settings.tipe_asesmen} • SMT ${state.settings.semester.split(' ')[0]} • TA ${state.settings.tahun_ajaran}`;
         };
 
         // --- INTERACTIVE ACTIONS ---
@@ -780,11 +1104,16 @@
 
         window.updateScore = async (sid, val) => {
             if (!auth.currentUser || !state.activeClassId) return;
+            const student = state.students.find(s => s.id === sid);
+            if (!student) return;
             const scoreToSave = val.trim() === '' ? '' : parseFloat(val);
+            const payload = buildStudentUpdatePayload(student, state.activePeriod, {
+                raw: { [state.activeSubjectId]: scoreToSave }
+            });
             
             try {
                 const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                await updateDoc(docRef, { [state.activeSubjectId]: scoreToSave });
+                await updateDoc(docRef, payload);
                 window.showToast("Nilai tersimpan");
             } catch (e) { window.showToast("Gagal menyimpan nilai", "error"); }
         };
@@ -794,9 +1123,10 @@
             const student = state.students.find(s => s.id === sid);
             if (!student) return;
 
-            const originalRaw = parseFloat(student[subjectId] || 0);
-            const kktp = state.settings.kktp[subjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[subjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const originalRaw = parseFloat(getRawScore(student, subjectId, state.activePeriod) || 0);
+            const kktp = cfg.kktp[subjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[subjectId] || 100);
             const originalPercentage = (originalRaw / ideal) * 100;
             
             const elMin = document.getElementById('min-remedial-input');
@@ -821,7 +1151,10 @@
 
             try {
                 const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                await updateDoc(docRef, { [`remedial.${subjectId}`]: scoreToSave });
+                const payload = buildStudentUpdatePayload(student, state.activePeriod, {
+                    remedial: { [subjectId]: scoreToSave }
+                });
+                await updateDoc(docRef, payload);
                 window.showToast("Poin tambahan tersimpan");
             } catch (e) { window.showToast("Gagal menyimpan poin tambahan", "error"); }
         };
@@ -831,9 +1164,10 @@
             const student = state.students.find(s => s.id === sid);
             if (!student) return;
 
-            const originalRaw = parseFloat(student[subjectId] || 0);
-            const kktp = state.settings.kktp[subjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[subjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const originalRaw = parseFloat(getRawScore(student, subjectId, state.activePeriod) || 0);
+            const kktp = cfg.kktp[subjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[subjectId] || 100);
             const originalPercentage = (originalRaw / ideal) * 100;
             
             const elMin = document.getElementById('min-pengayaan-input');
@@ -858,7 +1192,10 @@
 
             try {
                 const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                await updateDoc(docRef, { [`pengayaan.${subjectId}`]: scoreToSave });
+                const payload = buildStudentUpdatePayload(student, state.activePeriod, {
+                    pengayaan: { [subjectId]: scoreToSave }
+                });
+                await updateDoc(docRef, payload);
                 window.showToast("Poin tambahan tersimpan");
             } catch (e) { window.showToast("Gagal menyimpan poin tambahan", "error"); }
         };
@@ -868,9 +1205,10 @@
             const student = state.students.find(s => s.id === sid);
             if (!student) return;
 
-            const originalRaw = parseFloat(student[subjectId] || 0);
-            const kktp = state.settings.kktp[subjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[subjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const originalRaw = parseFloat(getRawScore(student, subjectId, state.activePeriod) || 0);
+            const kktp = cfg.kktp[subjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[subjectId] || 100);
             const originalPercentage = (originalRaw / ideal) * 100;
             
             const elMin = document.getElementById('min-remedial-input');
@@ -894,7 +1232,10 @@
 
             try {
                 const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                await updateDoc(docRef, { [`remedial.${subjectId}`]: scoreToSave });
+                const payload = buildStudentUpdatePayload(student, state.activePeriod, {
+                    remedial: { [subjectId]: scoreToSave }
+                });
+                await updateDoc(docRef, payload);
                 window.showToast("Nilai akhir tersimpan");
             } catch (e) { window.showToast("Gagal menyimpan nilai", "error"); }
         };
@@ -904,9 +1245,10 @@
             const student = state.students.find(s => s.id === sid);
             if (!student) return;
 
-            const originalRaw = parseFloat(student[subjectId] || 0);
-            const kktp = state.settings.kktp[subjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[subjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const originalRaw = parseFloat(getRawScore(student, subjectId, state.activePeriod) || 0);
+            const kktp = cfg.kktp[subjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[subjectId] || 100);
             const originalPercentage = (originalRaw / ideal) * 100;
             
             const elMin = document.getElementById('min-pengayaan-input');
@@ -930,7 +1272,10 @@
 
             try {
                 const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                await updateDoc(docRef, { [`pengayaan.${subjectId}`]: scoreToSave });
+                const payload = buildStudentUpdatePayload(student, state.activePeriod, {
+                    pengayaan: { [subjectId]: scoreToSave }
+                });
+                await updateDoc(docRef, payload);
                 window.showToast("Nilai akhir tersimpan");
             } catch (e) { window.showToast("Gagal menyimpan nilai", "error"); }
         };
@@ -943,13 +1288,14 @@
             
             if (inputVal.trim() === '') return window.showToast("Masukkan nilai tambahan", "error");
             
-            const kktp = state.settings.kktp[state.activeSubjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[state.activeSubjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const kktp = cfg.kktp[state.activeSubjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[state.activeSubjectId] || 100);
 
             const remedialStudents = state.students.filter(s => {
-                const rawData = s[state.activeSubjectId];
+                const rawData = getRawScore(s, state.activeSubjectId, state.activePeriod);
                 if (rawData === undefined || rawData === null || rawData === '') return false;
-                return calcValue(rawData, state.activeSubjectId) < kktp;
+                return calcValue(rawData, state.activeSubjectId, cfg) < kktp;
             });
 
             if (remedialStudents.length === 0) return window.showToast("Tidak ada siswa remedial", "error");
@@ -957,7 +1303,7 @@
             try {
                 const batch = writeBatch(db);
                 remedialStudents.forEach(s => {
-                    const originalRaw = parseFloat(s[state.activeSubjectId] || 0);
+                    const originalRaw = parseFloat(getRawScore(s, state.activeSubjectId, state.activePeriod) || 0);
                     const originalPercentage = (originalRaw / ideal) * 100;
                     
                     let minPercentage = originalPercentage;
@@ -977,12 +1323,15 @@
                     if (scoreToSave < minRaw) scoreToSave = minRaw;
 
                     const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
-                    batch.update(docRef, { [`remedial.${state.activeSubjectId}`]: scoreToSave });
+                    const payload = buildStudentUpdatePayload(s, state.activePeriod, {
+                        remedial: { [state.activeSubjectId]: scoreToSave }
+                    });
+                    batch.update(docRef, payload);
                 });
                 await batch.commit();
                 window.showToast(`Berhasil menerapkan tambahan nilai ke ${remedialStudents.length} siswa.`);
                 document.getElementById('global-remedial-input').value = '';
-                window.renderActiveView(); // force re-render
+                window.renderActiveView();
             } catch (e) {
                 window.showToast("Gagal menerapkan nilai global", "error");
             }
@@ -994,9 +1343,13 @@
             try {
                 const batch = writeBatch(db);
                 state.students.forEach(s => {
-                    if (s.remedial && s.remedial[state.activeSubjectId] !== undefined) {
+                    const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                    if (pMap.remedial && pMap.remedial[state.activeSubjectId] !== undefined && pMap.remedial[state.activeSubjectId] !== '') {
                         const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
-                        batch.update(docRef, { [`remedial.${state.activeSubjectId}`]: "" });
+                        const payload = buildStudentUpdatePayload(s, state.activePeriod, {
+                            remedial: { [state.activeSubjectId]: "" }
+                        });
+                        batch.update(docRef, payload);
                     }
                 });
                 await batch.commit();
@@ -1014,13 +1367,14 @@
 
             if (inputVal.trim() === '') return window.showToast("Masukkan nilai tambahan", "error");
             
-            const kktp = state.settings.kktp[state.activeSubjectId] || 75;
-            const ideal = parseFloat(state.settings.skor_ideal[state.activeSubjectId] || 100);
+            const cfg = getPeriodConfig(state.activePeriod);
+            const kktp = cfg.kktp[state.activeSubjectId] || 75;
+            const ideal = parseFloat(cfg.skor_ideal[state.activeSubjectId] || 100);
 
             const pengayaanStudents = state.students.filter(s => {
-                const rawData = s[state.activeSubjectId];
+                const rawData = getRawScore(s, state.activeSubjectId, state.activePeriod);
                 if (rawData === undefined || rawData === null || rawData === '') return false;
-                return calcValue(rawData, state.activeSubjectId) >= kktp;
+                return calcValue(rawData, state.activeSubjectId, cfg) >= kktp;
             });
 
             if (pengayaanStudents.length === 0) return window.showToast("Tidak ada siswa pengayaan", "error");
@@ -1028,7 +1382,7 @@
             try {
                 const batch = writeBatch(db);
                 pengayaanStudents.forEach(s => {
-                    const originalRaw = parseFloat(s[state.activeSubjectId] || 0);
+                    const originalRaw = parseFloat(getRawScore(s, state.activeSubjectId, state.activePeriod) || 0);
                     const originalPercentage = (originalRaw / ideal) * 100;
                     
                     let minPercentage = Math.max(parseFloat(kktp), originalPercentage);
@@ -1048,12 +1402,15 @@
                     if (scoreToSave < minRaw) scoreToSave = minRaw;
 
                     const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
-                    batch.update(docRef, { [`pengayaan.${state.activeSubjectId}`]: scoreToSave });
+                    const payload = buildStudentUpdatePayload(s, state.activePeriod, {
+                        pengayaan: { [state.activeSubjectId]: scoreToSave }
+                    });
+                    batch.update(docRef, payload);
                 });
                 await batch.commit();
                 window.showToast(`Berhasil menerapkan tambahan nilai ke ${pengayaanStudents.length} siswa.`);
                 document.getElementById('global-pengayaan-input').value = '';
-                window.renderActiveView(); // force re-render
+                window.renderActiveView();
             } catch (e) {
                 window.showToast("Gagal menerapkan nilai global", "error");
             }
@@ -1065,9 +1422,13 @@
             try {
                 const batch = writeBatch(db);
                 state.students.forEach(s => {
-                    if (s.pengayaan && s.pengayaan[state.activeSubjectId] !== undefined) {
+                    const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                    if (pMap.pengayaan && pMap.pengayaan[state.activeSubjectId] !== undefined && pMap.pengayaan[state.activeSubjectId] !== '') {
                         const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
-                        batch.update(docRef, { [`pengayaan.${state.activeSubjectId}`]: "" });
+                        const payload = buildStudentUpdatePayload(s, state.activePeriod, {
+                            pengayaan: { [state.activeSubjectId]: "" }
+                        });
+                        batch.update(docRef, payload);
                     }
                 });
                 await batch.commit();
@@ -1099,6 +1460,9 @@
                     const newRef = doc(collection(db, 'artifacts', appId, 'public', 'data', 'siswa'));
                     const data = { nama: name, kelas: state.user.kelas };
                     state.settings.subjects.forEach(s => data[s.id] = ''); 
+                    const periodPayload = buildStudentPeriodPayload(data, state.activePeriod);
+                    data.nilai_per_periode = { [state.activePeriod]: periodPayload };
+                    data._nilai_meta = { ...periodPayload.meta, active_period: state.activePeriod };
                     batch.set(newRef, data);
                 });
                 await batch.commit();
@@ -1114,17 +1478,21 @@
         window.saveSettings = async () => {
             if (!auth.currentUser || !state.user.username) return;
             try {
+                saveCurrentPeriodToConfig(state.activePeriod);
                 await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `settings_guru_${state.user.username}`, 'config'), state.settings);
+                await syncStudentsPeriodData(true);
                 window.closeModal('settings');
-                window.showToast("Profil diperbarui");
+                window.showToast("Profil & perhitungan nilai diperbarui");
             } catch (e) { window.showToast("Gagal menyimpan pengaturan", "error"); }
         };
 
         window.saveInstruksiRemedialGlobal = async (val) => {
             state.settings.instruksi_remedial_global = val;
+            saveCurrentPeriodToConfig(state.activePeriod);
             if (!auth.currentUser || !state.user.username) return;
             try {
                 await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `settings_guru_${state.user.username}`, 'config'), state.settings);
+                await syncStudentsPeriodData(true);
                 window.showToast("Instruksi remedial berhasil disimpan");
             } catch (e) { window.showToast("Gagal menyimpan instruksi", "error"); }
         };
@@ -1132,9 +1500,11 @@
         window.saveInstruksiRemedialKhusus = async (subId, val) => {
             if (!state.settings.instruksi_remedial) state.settings.instruksi_remedial = {};
             state.settings.instruksi_remedial[subId] = val;
+            saveCurrentPeriodToConfig(state.activePeriod);
             if (!auth.currentUser || !state.user.username) return;
             try {
                 await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `settings_guru_${state.user.username}`, 'config'), state.settings);
+                await syncStudentsPeriodData(true);
                 window.showToast("Instruksi mapel berhasil disimpan");
             } catch (e) { window.showToast("Gagal menyimpan instruksi", "error"); }
         };
@@ -1152,18 +1522,28 @@
         };
 
         window.confirmResetNilai = () => {
-            window.openConfirm("Reset Semua Nilai?", "Apakah Anda yakin ingin MENGKOSONGKAN SEMUA nilai siswa saat ini?", async () => {
+            const pDef = getPeriodMetaDef(state.activePeriod);
+            window.openConfirm(`Reset Nilai ${pDef.short}?`, `Apakah Anda yakin ingin MENGKOSONGKAN SEMUA nilai siswa pada periode ${pDef.short}?`, async () => {
                 const batch = writeBatch(db);
                 state.students.forEach(s => {
                     const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', s.id);
-                    const updateData = {};
+                    const emptyRaw = {};
+                    const emptyRem = {};
+                    const emptyPeng = {};
                     state.settings.subjects.forEach(sub => {
-                        updateData[sub.id] = ''; 
+                        emptyRaw[sub.id] = '';
+                        emptyRem[sub.id] = '';
+                        emptyPeng[sub.id] = '';
                     });
-                    batch.update(docRef, updateData);
+                    const payload = buildStudentUpdatePayload(s, state.activePeriod, {
+                        raw: emptyRaw,
+                        remedial: emptyRem,
+                        pengayaan: emptyPeng
+                    });
+                    batch.update(docRef, payload);
                 });
                 await batch.commit();
-                window.showToast("Seluruh nilai telah di-reset");
+                window.showToast(`Seluruh nilai ${pDef.short} telah di-reset`);
             });
         };
 
@@ -1234,17 +1614,30 @@
                 window.showToast("Belum ada data siswa untuk diarsipkan", "error");
                 return;
             }
-            window.openConfirm("Simpan ke Arsip?", "Keadaan tabel nilai dan pengaturan saat ini akan disimpan sebagai arsip permanen yang bisa dilihat kapan saja.", async () => {
-                const defaultName = `${state.settings.tipe_asesmen} ${state.settings.semester.split(' ')[0]} ${state.settings.tahun_ajaran}`;
+            const pDef = getPeriodMetaDef(state.activePeriod);
+            const pCfg = getPeriodConfig(state.activePeriod);
+            window.openConfirm("Simpan ke Arsip?", `Keadaan tabel nilai (${pDef.short}) dan pengaturan saat ini akan disimpan sebagai arsip permanen.`, async () => {
+                const defaultName = `${pDef.short} - ${pCfg.tipe_asesmen} ${pCfg.semester.split(' ')[0]} ${state.settings.tahun_ajaran}`;
                 const namaArsip = prompt("Masukkan nama untuk Arsip ini:", defaultName);
                 if(!namaArsip || namaArsip.trim() === '') return;
                 
+                const archivedStudents = state.students.map(s => {
+                    const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                    const flat = { id: s.id, nama: s.nama, kelas: s.kelas, remedial: pMap.remedial, pengayaan: pMap.pengayaan };
+                    state.settings.subjects.forEach(sub => {
+                        flat[sub.id] = pMap.raw[sub.id] !== undefined ? pMap.raw[sub.id] : '';
+                    });
+                    return flat;
+                });
+
                 const arsipRef = collection(db, 'artifacts', appId, 'public', 'data', `arsip_guru_${state.user.username}`);
                 const dataToSave = {
                     nama_arsip: namaArsip,
+                    period_id: state.activePeriod,
+                    period_label: pDef.short,
                     tanggal: new Date().toISOString(),
-                    settings: state.settings,
-                    students: state.students
+                    settings: pCfg,
+                    students: archivedStudents
                 };
                 
                 try {
@@ -1370,16 +1763,18 @@
             const students = state.students
                 .filter(s => (s.nama||"").toLowerCase().includes(state.search.toLowerCase()))
                 .sort((a,b) => (a.nama||"").localeCompare(b.nama||""));
+            const activeCfg = getPeriodConfig(state.activePeriod);
+            const activePeriodDef = getPeriodMetaDef(state.activePeriod);
 
             if (state.currentView === 'dashboard') {
                 const avgClass = state.students.length ? (state.students.reduce((acc, s) => {
-                    return acc + state.settings.subjects.reduce((a, sub) => a + calcValue(s[sub.id], sub.id), 0) / state.settings.subjects.length;
+                    return acc + state.settings.subjects.reduce((a, sub) => a + calcValue(getRawScore(s, sub.id, state.activePeriod), sub.id, activeCfg), 0) / state.settings.subjects.length;
                 }, 0) / state.students.length).toFixed(1).replace(/\.0$/, '') : 0;
                 
                 const tuntasCount = state.students.filter(s => state.settings.subjects.every(sub => {
-                    const valRaw = s[sub.id];
+                    const valRaw = getRawScore(s, sub.id, state.activePeriod);
                     if(valRaw === undefined || valRaw === null || valRaw === '') return true; 
-                    return calcValue(valRaw, sub.id) >= (state.settings.kktp[sub.id]||75);
+                    return calcValue(valRaw, sub.id, activeCfg) >= (activeCfg.kktp[sub.id]||75);
                 })).length;
                 
                 const hariIni = new Date().toLocaleDateString('id-ID', {weekday: 'long', day: 'numeric', month: 'short', year: 'numeric'});
@@ -1397,10 +1792,10 @@
                             
                             <div class="relative z-10 text-white">
                                 <div class="inline-flex items-center gap-1.5 py-1 px-3 rounded-full bg-white/15 border border-white/20 text-white text-[9px] font-bold uppercase tracking-[0.18em] mb-3 backdrop-blur-sm">
-                                    <i class="ph-bold ph-chalkboard-teacher text-xs"></i> Portal Administrasi Guru
+                                    <i class="ph-bold ph-chalkboard-teacher text-xs"></i> Portal Administrasi Guru • ${activePeriodDef.short}
                                 </div>
                                 <h2 class="text-xl sm:text-3xl font-black mb-1.5 tracking-tight leading-tight">Selamat Datang, Bapak/Ibu Guru!</h2>
-                                <p class="text-[11px] sm:text-xs text-white/80 font-medium max-w-lg leading-relaxed">Kelola penilaian harian, asesmen sumatif, dan rekapitulasi nilai siswa SDN Pasirmae 1 secara cepat, akurat, dan terintegrasi.</p>
+                                <p class="text-[11px] sm:text-xs text-white/80 font-medium max-w-lg leading-relaxed">Kelola penilaian ASTS 1, ASAS 1, ASTS 2, dan ASAS 2 siswa SDN Pasirmae 1 secara cepat, akurat, dan terintegrasi ke Portal Siswa.</p>
                                 
                                 <div class="flex flex-wrap items-center gap-4 mt-5">
                                     <div class="flex items-center gap-2.5 bg-white/10 rounded-xl px-3.5 py-2 border border-white/10 backdrop-blur-sm">
@@ -1417,10 +1812,19 @@
                                             <i class="ph-fill ph-bookmarks-simple text-sm"></i>
                                         </div>
                                         <div>
-                                            <p class="text-[8px] text-white/60 font-bold uppercase tracking-wider">Semester Aktif</p>
-                                            <p class="text-[11px] font-bold leading-tight">${state.settings.semester || '1 (GANJIL)'}</p>
+                                            <p class="text-[8px] text-white/60 font-bold uppercase tracking-wider">Periode & Semester</p>
+                                            <p class="text-[11px] font-bold leading-tight">${activePeriodDef.short} • ${activeCfg.semester || '1 (GANJIL)'}</p>
                                         </div>
                                     </div>
+                                </div>
+
+                                <div class="mt-5 flex flex-wrap items-center gap-2">
+                                    <span class="text-[10px] font-bold uppercase tracking-wider text-white/75 mr-1">Pilih Periode:</span>
+                                    ${ASSESSMENT_PERIODS.map(p => `
+                                        <button onclick="switchPeriod('${p.id}')" class="px-3.5 py-1.5 rounded-xl text-[10px] font-bold uppercase transition-all ${state.activePeriod === p.id ? 'bg-white text-teal-700 shadow-md' : 'bg-white/15 text-white hover:bg-white/25'}">
+                                            ${p.short}
+                                        </button>
+                                    `).join('')}
                                 </div>
                             </div>
                         </div>
@@ -1437,7 +1841,7 @@
                             </div>
                             <div class="stat-card bg-surface rounded-2xl p-5 border border-border/60 shadow-sm flex items-center gap-4 hover:shadow-md transition-all">
                                 <div class="icon-box w-12 h-12 md:w-14 md:h-14 bg-emerald-500/10 text-emerald-500 rounded-2xl flex items-center justify-center transition-transform shrink-0"><i class="ph-fill ph-chart-line-up text-2xl"></i></div>
-                                <div><p class="text-[9px] md:text-[10px] font-bold text-textSecondary uppercase tracking-widest mb-0.5">Rerata Kelas</p><h4 class="text-xl md:text-2xl font-black text-textPrimary">${avgClass}</h4></div>
+                                <div><p class="text-[9px] md:text-[10px] font-bold text-textSecondary uppercase tracking-widest mb-0.5">Rerata ${activePeriodDef.short}</p><h4 class="text-xl md:text-2xl font-black text-textPrimary">${avgClass}</h4></div>
                             </div>
                             <div class="stat-card bg-surface rounded-2xl p-5 border border-border/60 shadow-sm flex items-center gap-4 hover:shadow-md transition-all">
                                 <div class="icon-box w-12 h-12 md:w-14 md:h-14 bg-amber-500/10 text-amber-500 rounded-2xl flex items-center justify-center transition-transform shrink-0"><i class="ph-fill ph-medal text-2xl"></i></div>
@@ -1455,13 +1859,13 @@
                                     <div class="w-12 h-12 rounded-2xl bg-teal-500/10 text-teal-600 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform">
                                         <i class="ph-fill ph-pencil-simple"></i>
                                     </div>
-                                    <span class="font-bold text-xs text-textPrimary text-center leading-tight">Input Nilai<br><span class="text-[9px] text-textSecondary font-medium">Harian & Sumatif</span></span>
+                                    <span class="font-bold text-xs text-textPrimary text-center leading-tight">Input Nilai<br><span class="text-[9px] text-textSecondary font-medium">${activePeriodDef.short}</span></span>
                                 </button>
                                 <button onclick="switchView('table')" class="bg-surface rounded-2xl p-4 md:p-5 flex flex-col items-center gap-2.5 shadow-sm border border-border/60 hover:shadow-md hover:border-blue-500/30 transition-all cursor-pointer group active:scale-[0.98]">
                                     <div class="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-500 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform">
                                         <i class="ph-fill ph-table"></i>
                                     </div>
-                                    <span class="font-bold text-xs text-textPrimary text-center leading-tight">Matriks Nilai<br><span class="text-[9px] text-textSecondary font-medium">Rekap Rapor</span></span>
+                                    <span class="font-bold text-xs text-textPrimary text-center leading-tight">Rekap Nilai<br><span class="text-[9px] text-textSecondary font-medium">ASTS & ASAS</span></span>
                                 </button>
                                 <button onclick="switchView('public')" class="bg-surface rounded-2xl p-4 md:p-5 flex flex-col items-center gap-2.5 shadow-sm border border-border/60 hover:shadow-md hover:border-emerald-500/30 transition-all cursor-pointer group active:scale-[0.98]">
                                     <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-500 flex items-center justify-center text-2xl group-hover:scale-110 transition-transform">
@@ -1481,15 +1885,15 @@
                         <!-- Performa & Panduan Section -->
                         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 md:gap-8">
                             <div class="lg:col-span-2 bg-surface rounded-3xl p-6 md:p-8 border border-border/60 shadow-sm">
-                                <h3 class="font-bold text-textPrimary text-sm uppercase tracking-tight flex items-center gap-2.5 mb-6"><i class="ph-fill ph-chart-bar text-teal-600 text-lg"></i> Rata-Rata Performa Mata Pelajaran</h3>
+                                <h3 class="font-bold text-textPrimary text-sm uppercase tracking-tight flex items-center gap-2.5 mb-6"><i class="ph-fill ph-chart-bar text-teal-600 text-lg"></i> Rata-Rata Performa Mata Pelajaran (${activePeriodDef.short})</h3>
                                 <div class="space-y-4">
                                     ${state.settings.subjects.map(sub => {
                                         let totalValidSiswa = 0;
                                         let totalScore = 0;
                                         state.students.forEach(s => {
-                                             const v = s[sub.id];
+                                             const v = getRawScore(s, sub.id, state.activePeriod);
                                              if(v !== undefined && v !== null && v !== '') {
-                                                  totalScore += calcValue(v, sub.id);
+                                                  totalScore += calcValue(v, sub.id, activeCfg);
                                                   totalValidSiswa++;
                                              }
                                         });
@@ -1550,7 +1954,7 @@
                         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">`;
                     
                     if(snap.empty) {
-                        html += `<div class="col-span-1 md:col-span-2 lg:col-span-3 glass-card p-10 text-center text-textSecondary font-bold border border-dashed border-border/60">Belum ada arsip yang tersimpan.<br><span class="text-xs font-normal">Gunakan tombol "Simpan ke Arsip" di menu Matriks untuk menyimpan data.</span></div>`;
+                        html += `<div class="col-span-1 md:col-span-2 lg:col-span-3 glass-card p-10 text-center text-textSecondary font-bold border border-dashed border-border/60">Belum ada arsip yang tersimpan.<br><span class="text-xs font-normal">Gunakan tombol "Simpan ke Arsip" di menu Rekap Nilai untuk menyimpan data.</span></div>`;
                     } else {
                         const arsipList = [];
                         snap.forEach(d => arsipList.push({id: d.id, ...d.data()}));
@@ -1582,12 +1986,12 @@
                 });
             } else if (state.currentView === 'input') {
                 const sub = state.settings.subjects.find(s => s.id === state.activeSubjectId) || state.settings.subjects[0];
-                const kktp = state.settings.kktp[state.activeSubjectId] || 75;
+                const kktp = activeCfg.kktp[state.activeSubjectId] || 75;
                 container.innerHTML = `
                     <div class="space-y-6 animate-fade-in">
                         <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
                             <div class="flex flex-col gap-1">
-                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Input Nilai: ${sub.label}</h3>
+                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Input Nilai (${activePeriodDef.short}): ${sub.label}</h3>
                                 <div class="flex items-center gap-2">
                                     <span class="text-[10px] text-primary font-bold bg-primary/10 px-3 py-1 rounded-full uppercase">Enter/Arrow u/ Navigasi</span>
                                     <span class="text-[10px] text-rose-600 font-bold bg-rose-500/10 px-3 py-1 rounded-full uppercase cursor-help" title="Kosongkan kotak nilai (hapus angkanya) jika siswa belum dinilai.">Kosongkan jika belum ada nilai</span>
@@ -1595,13 +1999,14 @@
                             </div>
                             <div class="flex items-center gap-2 flex-wrap">
                                 <div class="bg-success/10 text-emerald-600 px-4 py-1.5 rounded-full text-[10px] font-bold uppercase flex items-center gap-2">
-                                    <i class="ph-bold ph-target"></i> KKTP: ${kktp}
+                                    <i class="ph-bold ph-target"></i> KKTP: ${kktp} • Ideal: ${activeCfg.skor_ideal[state.activeSubjectId] || 100}
                                 </div>
                                 <button onclick="downloadExcelTemplate()" class="bg-primary/10 text-primary px-4 py-1.5 rounded-full text-[10px] font-bold uppercase flex items-center gap-2 hover:bg-primary/20 transition"><i class="ph-bold ph-download"></i> Template</button>
                                 <button onclick="triggerExcelUpload()" class="bg-amber-500/10 text-amber-600 px-4 py-1.5 rounded-full text-[10px] font-bold uppercase flex items-center gap-2 hover:bg-amber-500/20 transition"><i class="ph-bold ph-upload"></i> Upload</button>
                                 <input type="file" id="excel-upload" accept=".xlsx, .xls" class="hidden" onchange="handleExcelUpload(event)">
                             </div>
                         </div>
+                        ${renderPeriodSwitcher(false)}
                         <div class="flex items-center gap-2 bg-surface p-2 rounded-2xl shadow-sm border border-border overflow-x-auto no-scrollbar">
                             ${state.settings.subjects.map(s => `
                                 <button onclick="setActiveSub('${s.id}')" class="px-5 py-2.5 rounded-xl text-[10px] font-bold uppercase whitespace-nowrap transition-all ${state.activeSubjectId === s.id ? 'bg-primary text-white shadow-soft' : 'bg-background text-textSecondary hover:text-textPrimary hover:bg-border/50'}">
@@ -1615,14 +2020,15 @@
                                         <th class="p-3 md:p-5 w-16 text-center">No</th>
                                         <th class="p-3 md:p-5">Nama Peserta Didik</th>
                                         <th class="p-3 md:p-5 text-center w-32">Skor Mentah</th>
-                                        <th class="p-3 md:p-5 text-center w-32">Nilai Akhir</th>
+                                        <th class="p-3 md:p-5 text-center w-32">Nilai Hitung</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-border/50">
                                     ${students.map((s, i) => {
-                                        const rawData = s[state.activeSubjectId];
+                                        const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                                        const rawData = pMap.raw[state.activeSubjectId];
                                         const isBelumDiinput = rawData === undefined || rawData === null || rawData === '';
-                                        const val = calcValue(rawData, state.activeSubjectId);
+                                        const val = calcValue(rawData, state.activeSubjectId, activeCfg);
                                         const isLow = !isBelumDiinput && val < kktp;
                                         
                                         const inputVal = isBelumDiinput ? '' : rawData;
@@ -1632,8 +2038,8 @@
                                             <td class="p-3 md:p-5 text-center text-textSecondary font-bold">${i+1}</td>
                                             <td class="p-3 md:p-5 font-bold text-textPrimary uppercase text-xs">
                                                 ${s.nama}
-                                                ${(s.remedial && s.remedial[state.activeSubjectId] !== undefined && s.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 text-base align-middle" title="Sudah Remedial"></i>` : ''}
-                                                ${(s.pengayaan && s.pengayaan[state.activeSubjectId] !== undefined && s.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 text-base align-middle" title="Sudah Pengayaan"></i>` : ''}
+                                                ${(pMap.remedial && pMap.remedial[state.activeSubjectId] !== undefined && pMap.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 text-base align-middle" title="Sudah Remedial"></i>` : ''}
+                                                ${(pMap.pengayaan && pMap.pengayaan[state.activeSubjectId] !== undefined && pMap.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 text-base align-middle" title="Sudah Pengayaan"></i>` : ''}
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
                                                 <input type="number" inputmode="decimal" 
@@ -1647,7 +2053,7 @@
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
                                                 <div class="inline-flex py-2 px-4 rounded-xl font-bold text-sm ${isBelumDiinput ? 'bg-background text-textSecondary border border-border/50' : (!isLow ? 'bg-success/10 text-emerald-600' : 'bg-rose-500/10 text-rose-600')}">
-                                                    ${formatVal(rawData, state.activeSubjectId)}
+                                                    ${formatVal(rawData, state.activeSubjectId, activeCfg)}
                                                 </div>
                                             </td>
                                         </tr>`;
@@ -1659,19 +2065,19 @@
                     </div>`;
             } else if (state.currentView === 'remedial') {
                 const sub = state.settings.subjects.find(s => s.id === state.activeSubjectId) || state.settings.subjects[0];
-                const kktp = state.settings.kktp[state.activeSubjectId] || 75;
+                const kktp = activeCfg.kktp[state.activeSubjectId] || 75;
                 
                 const remedialStudents = students.filter(s => {
-                    const rawData = s[state.activeSubjectId];
+                    const rawData = getRawScore(s, state.activeSubjectId, state.activePeriod);
                     if (rawData === undefined || rawData === null || rawData === '') return false;
-                    return calcValue(rawData, state.activeSubjectId) < kktp;
+                    return calcValue(rawData, state.activeSubjectId, activeCfg) < kktp;
                 });
 
                 container.innerHTML = `
                     <div class="space-y-6 animate-fade-in">
                         <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
                             <div class="flex flex-col gap-1">
-                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Manajemen Remedial: ${sub.label}</h3>
+                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Manajemen Remedial (${activePeriodDef.short}): ${sub.label}</h3>
                                 <div class="flex items-center gap-2">
                                     <span class="text-[10px] text-rose-600 font-bold bg-rose-500/10 px-3 py-1 rounded-full uppercase">Nilai Asli Tidak Akan Diubah</span>
                                 </div>
@@ -1695,6 +2101,7 @@
                                 </div>
                             </div>
                         </div>
+                        ${renderPeriodSwitcher(false)}
                         <div class="flex items-center gap-2 bg-surface p-2 rounded-2xl shadow-sm border border-border overflow-x-auto no-scrollbar">
                             ${state.settings.subjects.map(s => `
                                 <button onclick="setActiveSub('${s.id}')" class="px-5 py-2.5 rounded-xl text-[10px] font-bold uppercase whitespace-nowrap transition-all ${state.activeSubjectId === s.id ? 'bg-primary text-white shadow-soft' : 'bg-background text-textSecondary hover:text-textPrimary hover:bg-border/50'}">
@@ -1707,14 +2114,14 @@
                                 <div class="flex items-center justify-between mb-3">
                                     <h4 class="text-rose-600 font-bold flex items-center gap-2 text-[10px] uppercase tracking-widest"><i class="ph-bold ph-warning text-rose-600"></i> Instruksi Default (Semua Mapel)</h4>
                                 </div>
-                                <textarea onchange="saveInstruksiRemedialGlobal(this.value)" class="w-full p-4 bg-background border border-border rounded-xl outline-none focus:border-rose-400 text-xs font-semibold shadow-inner text-textPrimary" rows="2" placeholder="Contoh: Kerjakan soal latihan halaman 12 lalu kumpulkan ke wali kelas.">${state?.settings?.instruksi_remedial_global || 'Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.'}</textarea>
+                                <textarea onchange="saveInstruksiRemedialGlobal(this.value)" class="w-full p-4 bg-background border border-border rounded-xl outline-none focus:border-rose-400 text-xs font-semibold shadow-inner text-textPrimary" rows="2" placeholder="Contoh: Kerjakan soal latihan halaman 12 lalu kumpulkan ke wali kelas.">${activeCfg?.instruksi_remedial_global || 'Silakan hubungi wali kelas Anda untuk mendapatkan tugas perbaikan nilai.'}</textarea>
                             </div>
                             <div class="flex-1">
                                 <div class="flex items-center justify-between mb-3">
                                     <h4 class="text-rose-600 font-bold flex items-center gap-2 text-[10px] uppercase tracking-widest"><i class="ph-bold ph-book-open text-rose-600"></i> Instruksi Khusus: ${sub.label}</h4>
                                     <span class="text-[9px] text-rose-500 font-bold bg-background px-2 py-0.5 rounded-full border border-rose-500/20 shadow-sm">Tersimpan Otomatis</span>
                                 </div>
-                                <textarea onchange="saveInstruksiRemedialKhusus('${sub.id}', this.value)" class="w-full p-4 bg-background border border-border rounded-xl outline-none focus:border-rose-400 text-xs font-semibold shadow-inner text-textPrimary" rows="2" placeholder="Kosongkan jika ingin memakai instruksi default...">${state?.settings?.instruksi_remedial?.[sub.id] || ''}</textarea>
+                                <textarea onchange="saveInstruksiRemedialKhusus('${sub.id}', this.value)" class="w-full p-4 bg-background border border-border rounded-xl outline-none focus:border-rose-400 text-xs font-semibold shadow-inner text-textPrimary" rows="2" placeholder="Kosongkan jika ingin memakai instruksi default...">${activeCfg?.instruksi_remedial?.[sub.id] || ''}</textarea>
                             </div>
                         </div>
 
@@ -1732,29 +2139,30 @@
                                 <tbody class="divide-y divide-border/50">
                                     ${remedialStudents.length === 0 ? `<tr><td colspan="5" class="p-10 text-center font-bold text-textSecondary">Tidak ada siswa yang remedial di mata pelajaran ini.</td></tr>` : 
                                     remedialStudents.map((s, i) => {
-                                        const rawData = s[state.activeSubjectId];
-                                        const ideal = parseFloat(state.settings.skor_ideal[state.activeSubjectId] || 100);
+                                        const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                                        const rawData = pMap.raw[state.activeSubjectId];
+                                        const ideal = parseFloat(activeCfg.skor_ideal[state.activeSubjectId] || 100);
                                         const originalRaw = parseFloat(rawData || 0);
                                         const originalPercentage = (originalRaw / ideal) * 100;
                                         
-                                        const finalScoreRaw = (s.remedial && s.remedial[state.activeSubjectId] !== undefined && s.remedial[state.activeSubjectId] !== '') ? parseFloat(s.remedial[state.activeSubjectId]) : '';
+                                        const finalScoreRaw = (pMap.remedial && pMap.remedial[state.activeSubjectId] !== undefined && pMap.remedial[state.activeSubjectId] !== '') ? parseFloat(pMap.remedial[state.activeSubjectId]) : '';
                                         const finalScorePercentage = finalScoreRaw !== '' ? (finalScoreRaw / ideal) * 100 : '';
                                         
                                         const inputVal = finalScorePercentage !== '' ? (finalScorePercentage - originalPercentage) : '';
                                         const inputValFormatted = inputVal !== '' ? (inputVal % 1 === 0 ? inputVal : inputVal.toFixed(1).replace(/\.0$/, '')) : '';
                                         
-                                        const finalScore = getEffectiveRawScore(s, state.activeSubjectId, true);
+                                        const finalScore = getEffectiveRawScore(s, state.activeSubjectId, true, state.activePeriod);
                                         return `
                                         <tr class="hover:bg-background/30 transition-colors">
                                             <td class="p-3 md:p-5 text-center text-textSecondary font-bold">${i+1}</td>
                                             <td class="p-3 md:p-5 font-bold text-textPrimary uppercase text-xs">
                                                 ${s.nama}
-                                                ${(s.remedial && s.remedial[state.activeSubjectId] !== undefined && s.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 align-middle text-base" title="Sudah Remedial"></i>` : ''}
-                                                ${(s.pengayaan && s.pengayaan[state.activeSubjectId] !== undefined && s.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 align-middle text-base" title="Sudah Pengayaan"></i>` : ''}
+                                                ${(pMap.remedial && pMap.remedial[state.activeSubjectId] !== undefined && pMap.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 align-middle text-base" title="Sudah Remedial"></i>` : ''}
+                                                ${(pMap.pengayaan && pMap.pengayaan[state.activeSubjectId] !== undefined && pMap.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 align-middle text-base" title="Sudah Pengayaan"></i>` : ''}
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
                                                 <div class="inline-flex py-2 px-4 rounded-xl font-bold text-sm bg-rose-500/10 text-rose-600">
-                                                    ${formatVal(rawData, state.activeSubjectId)}
+                                                    ${formatVal(rawData, state.activeSubjectId, activeCfg)}
                                                 </div>
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
@@ -1770,8 +2178,8 @@
                                                     onfocus="this.select()"
                                                     onchange="updateRemedialFinalScore('${s.id}', '${state.activeSubjectId}', this.value)" 
                                                     class="w-20 h-10 text-center rounded-xl border border-border focus:border-primary font-bold text-sm bg-surface transition-all outline-none text-textPrimary" 
-                                                    placeholder="${formatVal(rawData, state.activeSubjectId)}"
-                                                    value="${formatVal(finalScore, state.activeSubjectId)}">
+                                                    placeholder="${formatVal(rawData, state.activeSubjectId, activeCfg)}"
+                                                    value="${formatVal(finalScore, state.activeSubjectId, activeCfg)}">
                                             </td>
                                         </tr>`;
                                     }).join('')}
@@ -1781,19 +2189,19 @@
                     </div>`;
             } else if (state.currentView === 'pengayaan') {
                 const sub = state.settings.subjects.find(s => s.id === state.activeSubjectId) || state.settings.subjects[0];
-                const kktp = state.settings.kktp[state.activeSubjectId] || 75;
+                const kktp = activeCfg.kktp[state.activeSubjectId] || 75;
                 
                 const pengayaanStudents = students.filter(s => {
-                    const rawData = s[state.activeSubjectId];
+                    const rawData = getRawScore(s, state.activeSubjectId, state.activePeriod);
                     if (rawData === undefined || rawData === null || rawData === '') return false;
-                    return calcValue(rawData, state.activeSubjectId) >= kktp;
+                    return calcValue(rawData, state.activeSubjectId, activeCfg) >= kktp;
                 });
 
                 container.innerHTML = `
                     <div class="space-y-6 animate-fade-in">
                         <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
                             <div class="flex flex-col gap-1">
-                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Manajemen Nilai Tambah: ${sub.label}</h3>
+                                <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Manajemen Nilai Tambah (${activePeriodDef.short}): ${sub.label}</h3>
                                 <div class="flex items-center gap-2">
                                     <span class="text-[10px] text-sky-600 font-bold bg-sky-500/10 px-3 py-1 rounded-full uppercase">Nilai Asli Tidak Akan Diubah</span>
                                 </div>
@@ -1817,6 +2225,7 @@
                                 </div>
                             </div>
                         </div>
+                        ${renderPeriodSwitcher(false)}
                         <div class="flex items-center gap-2 bg-surface p-2 rounded-2xl shadow-sm border border-border overflow-x-auto no-scrollbar">
                             ${state.settings.subjects.map(s => `
                                 <button onclick="setActiveSub('${s.id}')" class="px-5 py-2.5 rounded-xl text-[10px] font-bold uppercase whitespace-nowrap transition-all ${state.activeSubjectId === s.id ? 'bg-primary text-white shadow-soft' : 'bg-background text-textSecondary hover:text-textPrimary hover:bg-border/50'}">
@@ -1837,29 +2246,30 @@
                                 <tbody class="divide-y divide-border/50">
                                     ${pengayaanStudents.length === 0 ? `<tr><td colspan="5" class="p-10 text-center font-bold text-textSecondary">Tidak ada siswa yang melebihi atau mencapai KKTP di mata pelajaran ini.</td></tr>` : 
                                     pengayaanStudents.map((s, i) => {
-                                        const rawData = s[state.activeSubjectId];
-                                        const ideal = parseFloat(state.settings.skor_ideal[state.activeSubjectId] || 100);
+                                        const pMap = getStudentPeriodRawMap(s, state.activePeriod);
+                                        const rawData = pMap.raw[state.activeSubjectId];
+                                        const ideal = parseFloat(activeCfg.skor_ideal[state.activeSubjectId] || 100);
                                         const originalRaw = parseFloat(rawData || 0);
                                         const originalPercentage = (originalRaw / ideal) * 100;
                                         
-                                        const finalScoreRaw = (s.pengayaan && s.pengayaan[state.activeSubjectId] !== undefined && s.pengayaan[state.activeSubjectId] !== '') ? parseFloat(s.pengayaan[state.activeSubjectId]) : '';
+                                        const finalScoreRaw = (pMap.pengayaan && pMap.pengayaan[state.activeSubjectId] !== undefined && pMap.pengayaan[state.activeSubjectId] !== '') ? parseFloat(pMap.pengayaan[state.activeSubjectId]) : '';
                                         const finalScorePercentage = finalScoreRaw !== '' ? (finalScoreRaw / ideal) * 100 : '';
                                         
                                         const inputVal = finalScorePercentage !== '' ? (finalScorePercentage - originalPercentage) : '';
                                         const inputValFormatted = inputVal !== '' ? (inputVal % 1 === 0 ? inputVal : inputVal.toFixed(1).replace(/\.0$/, '')) : '';
                                         
-                                        const finalScore = getEffectiveRawScore(s, state.activeSubjectId, true);
+                                        const finalScore = getEffectiveRawScore(s, state.activeSubjectId, true, state.activePeriod);
                                         return `
                                         <tr class="hover:bg-background/30 transition-colors">
                                             <td class="p-3 md:p-5 text-center text-textSecondary font-bold">${i+1}</td>
                                             <td class="p-3 md:p-5 font-bold text-textPrimary uppercase text-xs">
                                                 ${s.nama}
-                                                ${(s.remedial && s.remedial[state.activeSubjectId] !== undefined && s.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 align-middle text-base" title="Sudah Remedial"></i>` : ''}
-                                                ${(s.pengayaan && s.pengayaan[state.activeSubjectId] !== undefined && s.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 align-middle text-base" title="Sudah Pengayaan"></i>` : ''}
+                                                ${(pMap.remedial && pMap.remedial[state.activeSubjectId] !== undefined && pMap.remedial[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-success inline-block ml-2 align-middle text-base" title="Sudah Remedial"></i>` : ''}
+                                                ${(pMap.pengayaan && pMap.pengayaan[state.activeSubjectId] !== undefined && pMap.pengayaan[state.activeSubjectId] !== '') ? `<i class="ph-bold ph-check-circle text-sky-500 inline-block ml-2 align-middle text-base" title="Sudah Pengayaan"></i>` : ''}
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
                                                 <div class="inline-flex py-2 px-4 rounded-xl font-bold text-sm bg-success/10 text-emerald-600">
-                                                    ${formatVal(rawData, state.activeSubjectId)}
+                                                    ${formatVal(rawData, state.activeSubjectId, activeCfg)}
                                                 </div>
                                             </td>
                                             <td class="p-3 md:p-5 text-center">
@@ -1875,8 +2285,8 @@
                                                     onfocus="this.select()"
                                                     onchange="updatePengayaanFinalScore('${s.id}', '${state.activeSubjectId}', this.value)" 
                                                     class="w-20 h-10 text-center rounded-xl border border-border focus:border-primary font-bold text-sm bg-surface transition-all outline-none text-textPrimary" 
-                                                    placeholder="${formatVal(rawData, state.activeSubjectId)}"
-                                                    value="${formatVal(finalScore, state.activeSubjectId)}">
+                                                    placeholder="${formatVal(rawData, state.activeSubjectId, activeCfg)}"
+                                                    value="${formatVal(finalScore, state.activeSubjectId, activeCfg)}">
                                             </td>
                                         </tr>`;
                                     }).join('')}
@@ -1885,87 +2295,160 @@
                         </div>
                     </div>`;
             } else if (state.currentView === 'table') {
+                const isAllPeriods = state.rekapViewPeriod === 'all';
+                const viewPid = isAllPeriods ? state.activePeriod : state.rekapViewPeriod;
+                const viewCfg = getPeriodConfig(viewPid);
+                const viewPeriodDef = getPeriodMetaDef(viewPid);
+
+                const calcPeriodSummary = (student, pid) => {
+                    const pCfg = getPeriodConfig(pid);
+                    let sum = 0;
+                    let count = 0;
+                    state.settings.subjects.forEach(sub => {
+                        const rawVal = getEffectiveRawScore(student, sub.id, state.rekapUseFinalScore, pid);
+                        if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+                            sum += calcValue(rawVal, sub.id, pCfg);
+                            count++;
+                        }
+                    });
+                    return { count, avg: count ? (sum / count) : null, sum };
+                };
+
                 container.innerHTML = `
                 <div class="space-y-6 animate-fade-in">
-                    <div class="flex justify-between items-center">
-                        <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Matriks Nilai Seluruh Mapel</h3>
-                        <button onclick="simpanKeArsip()" class="bg-amber-500/10 text-amber-600 px-5 py-2 rounded-xl text-[10px] font-bold uppercase flex items-center gap-2 hover:bg-amber-500/20 transition-all active:scale-95"><i class="ph-bold ph-archive"></i> Simpan ke Arsip</button>
+                    <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+                        <div>
+                            <h3 class="text-lg font-bold text-textPrimary uppercase tracking-tight">Rekap Nilai ${isAllPeriods ? '(ASTS 1 – ASAS 2)' : `(${viewPeriodDef.short})`}</h3>
+                            <p class="text-[11px] font-semibold text-textSecondary">${isAllPeriods ? 'Perbandingan rata-rata nilai antar periode asesmen' : `${viewCfg.tipe_asesmen} • Semester ${viewCfg.semester}`}</p>
+                        </div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <button onclick="toggleRekapFinalScore()" class="px-4 py-2 rounded-xl text-[10px] font-bold uppercase flex items-center gap-1.5 transition-all border ${state.rekapUseFinalScore ? 'bg-primary/10 text-primary border-primary/20' : 'bg-surface text-textSecondary border-border'}">
+                                <i class="ph-bold ph-check-square-offset"></i> ${state.rekapUseFinalScore ? 'Nilai Akhir (+Rem/Peng)' : 'Nilai Murni'}
+                            </button>
+                            ${!isAllPeriods ? `<button onclick="simpanKeArsip()" class="bg-amber-500/10 text-amber-600 px-5 py-2 rounded-xl text-[10px] font-bold uppercase flex items-center gap-2 hover:bg-amber-500/20 transition-all active:scale-95"><i class="ph-bold ph-archive"></i> Simpan ke Arsip</button>` : ''}
+                        </div>
                     </div>
+                    ${renderPeriodSwitcher(true)}
                     <div class="glass-card overflow-hidden">
                         <div class="overflow-x-auto">
+                            ${isAllPeriods ? `
+                            <table class="w-full text-left text-[11px] font-bold">
+                                <thead class="bg-background/50 font-bold text-textSecondary uppercase border-b border-border tracking-widest">
+                                    <tr>
+                                        <th class="p-3 md:p-5 text-center w-12">No</th>
+                                        <th class="p-3 md:p-5 min-w-[200px]">Nama Siswa</th>
+                                        ${ASSESSMENT_PERIODS.map(p => `<th class="p-3 md:p-5 text-center">${p.short}</th>`).join('')}
+                                        <th class="p-3 md:p-5 text-center bg-primary/10 text-primary font-bold">Rata-Rata</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-border/50">
+                                    ${students.map((s, i) => {
+                                        const periodAvgs = ASSESSMENT_PERIODS.map(p => calcPeriodSummary(s, p.id));
+                                        const validAvgs = periodAvgs.filter(r => r.avg !== null);
+                                        const overallAvg = validAvgs.length ? (validAvgs.reduce((a, b) => a + b.avg, 0) / validAvgs.length) : null;
+                                        return `
+                                        <tr class="hover:bg-background/30 transition-colors">
+                                            <td class="p-3 md:p-5 text-center text-textSecondary">${i+1}</td>
+                                            <td class="p-3 md:p-5 uppercase font-bold text-textPrimary">${s.nama}</td>
+                                            ${periodAvgs.map((res, pIdx) => `
+                                                <td class="p-3 md:p-5 text-center">
+                                                    ${res.avg !== null
+                                                        ? `<button onclick="setRekapPeriod('${ASSESSMENT_PERIODS[pIdx].id}')" class="px-3 py-1 rounded-lg bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 transition-colors">${res.avg.toFixed(1).replace(/\.0$/, '')}</button>`
+                                                        : '<span class="text-textSecondary">-</span>'}
+                                                </td>
+                                            `).join('')}
+                                            <td class="p-3 md:p-5 text-center bg-primary/5 font-bold text-primary">
+                                                ${overallAvg !== null ? overallAvg.toFixed(1).replace(/\.0$/, '') : '-'}
+                                            </td>
+                                        </tr>`;
+                                    }).join('')}
+                                </tbody>
+                            </table>
+                            ` : `
                             <table class="w-full text-left text-[11px] font-bold">
                                 <thead class="bg-background/50 font-bold text-textSecondary uppercase border-b border-border tracking-widest">
                                     <tr>
                                         <th class="p-3 md:p-5 text-center w-12">No</th>
                                         <th class="p-3 md:p-5 min-w-[200px]">Nama Siswa</th>
                                         ${state.settings.subjects.map(s => `<th class="p-3 md:p-5 text-center">${s.label}</th>`).join('')}
+                                        <th class="p-3 md:p-5 text-center bg-primary/10 text-primary font-bold">Rata-Rata</th>
                                         <th class="p-3 md:p-5 text-center bg-primary/10 text-primary font-bold">Total</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-border/50">
-                                    ${students.map((s, i) => `
-                                    <tr class="hover:bg-background/30 transition-colors">
-                                        <td class="p-3 md:p-5 text-center text-textSecondary">${i+1}</td>
-                                        <td class="p-3 md:p-5 uppercase font-bold text-textPrimary">${s.nama}</td>
-                                        ${state.settings.subjects.map(sub => {
-                                            const rawData = s[sub.id];
-                                            const isBelumDiinput = rawData === undefined || rawData === null || rawData === '';
-                                            const v = calcValue(rawData, sub.id);
-                                            const isLow = !isBelumDiinput && v < (state.settings.kktp[sub.id] || 75);
-                                            return `<td class="p-3 md:p-5 text-center ${isBelumDiinput ? 'text-textSecondary' : (!isLow ? 'text-success' : 'text-rose-500 font-bold italic')}">${isBelumDiinput ? '-' : v.toFixed(1).replace(/\.0$/, '')}</td>`;
-                                        }).join('')}
-                                        <td class="p-3 md:p-5 text-center bg-primary/5 font-bold text-primary">
-                                            ${state.settings.subjects.reduce((a, b) => a + calcValue(s[b.id], b.id), 0).toFixed(1).replace(/\.0$/, '')}
-                                        </td>
-                                    </tr>`).join('')}
+                                    ${students.map((s, i) => {
+                                        const summary = calcPeriodSummary(s, viewPid);
+                                        return `
+                                        <tr class="hover:bg-background/30 transition-colors">
+                                            <td class="p-3 md:p-5 text-center text-textSecondary">${i+1}</td>
+                                            <td class="p-3 md:p-5 uppercase font-bold text-textPrimary">${s.nama}</td>
+                                            ${state.settings.subjects.map(sub => {
+                                                const rawData = getEffectiveRawScore(s, sub.id, state.rekapUseFinalScore, viewPid);
+                                                const isBelumDiinput = rawData === undefined || rawData === null || rawData === '';
+                                                const v = calcValue(rawData, sub.id, viewCfg);
+                                                const isLow = !isBelumDiinput && v < (viewCfg.kktp[sub.id] || 75);
+                                                return `<td class="p-3 md:p-5 text-center ${isBelumDiinput ? 'text-textSecondary' : (!isLow ? 'text-success' : 'text-rose-500 font-bold italic')}">${isBelumDiinput ? '-' : v.toFixed(1).replace(/\.0$/, '')}</td>`;
+                                            }).join('')}
+                                            <td class="p-3 md:p-5 text-center bg-primary/5 font-bold text-primary">
+                                                ${summary.avg !== null ? summary.avg.toFixed(1).replace(/\.0$/, '') : '-'}
+                                            </td>
+                                            <td class="p-3 md:p-5 text-center bg-primary/5 font-bold text-primary">
+                                                ${summary.count > 0 ? summary.sum.toFixed(1).replace(/\.0$/, '') : '-'}
+                                            </td>
+                                        </tr>`;
+                                    }).join('')}
                                 </tbody>
                             </table>
+                            `}
                         </div>
                     </div>
                 </div>`;
             } else if (state.currentView === 'stats') {
                 if (!state.students.length) { container.innerHTML = `<div class="py-20 text-center glass-card uppercase font-bold text-textSecondary text-xs tracking-widest">Belum ada siswa terdaftar.</div>`; return; }
-                const rankings = [...state.students].map(s => ({ ...s, total: parseFloat(state.settings.subjects.reduce((a, b) => a + calcValue(s[b.id], b.id), 0).toFixed(1).replace(/\.0$/, '')) })).sort((a,b) => b.total - a.total).slice(0, 10);
+                const rankings = [...state.students].map(s => ({ ...s, total: parseFloat(state.settings.subjects.reduce((a, b) => a + calcValue(getEffectiveRawScore(s, b.id, true, state.activePeriod), b.id, activeCfg), 0).toFixed(1).replace(/\.0$/, '')) })).sort((a,b) => b.total - a.total).slice(0, 10);
                 
                 container.innerHTML = `
-                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 animate-fade-in">
-                        <div class="glass-card p-5 md:p-10">
-                            <h4 class="font-bold text-textPrimary flex items-center gap-3 mb-8 uppercase tracking-tight"><i class="ph-bold ph-medal text-warning text-2xl"></i> 10 Siswa Terbaik Kelas</h4>
-                            <div class="space-y-2 md:space-y-4">
-                                ${rankings.map((s, i) => `
-                                <div class="flex items-center gap-3 md:gap-6 p-3 md:p-5 bg-background/50 rounded-xl md:rounded-2xl border border-transparent hover:border-primary/20 transition-all">
-                                    <div class="w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full font-bold text-xs md:text-sm ${i===0?'bg-amber-400 text-white':i===1?'bg-slate-300 text-white':i===2?'bg-amber-600 text-white':'bg-surface text-textSecondary border border-border'}">
-                                        ${i+1}
-                                    </div>
-                                    <div class="flex-1 font-bold text-textPrimary uppercase text-[10px] md:text-xs truncate">${s.nama}</div>
-                                    <div class="text-base md:text-xl font-black text-primary">${s.total}</div>
-                                </div>`).join('')}
-                            </div>
-                        </div>
-                        <div class="space-y-8">
+                    <div class="space-y-6 animate-fade-in">
+                        ${renderPeriodSwitcher(false)}
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
                             <div class="glass-card p-5 md:p-10">
-                                <h4 class="font-bold text-textPrimary uppercase tracking-tight mb-8">Statistik Ketuntasan (KKTP)</h4>
-                                <div class="space-y-6">
-                                    ${state.settings.subjects.map(sub => {
-                                        const validSiswa = state.students.filter(s => {
-                                            const v = s[sub.id];
-                                            return v !== undefined && v !== null && v !== '';
-                                        });
-                                        const totalValid = validSiswa.length;
-                                        
-                                        const countPass = validSiswa.filter(s => calcValue(s[sub.id], sub.id) >= (state.settings.kktp[sub.id]||75)).length;
-                                        const percentPass = totalValid ? (countPass / totalValid) * 100 : 0;
-                                        return `
-                                        <div>
-                                            <div class="flex justify-between items-end mb-2">
-                                                <span class="text-[10px] font-bold uppercase text-textSecondary">${sub.label}</span>
-                                                <span class="text-[10px] font-bold ${percentPass < 50 ? 'text-rose-500' : 'text-success'}">${countPass} / ${totalValid} Siswa Lulus</span>
-                                            </div>
-                                            <div class="w-full bg-border/50 h-2.5 rounded-full overflow-hidden">
-                                                <div class="h-full ${percentPass < 50 ? 'bg-rose-400' : 'bg-success'} transition-all duration-1000" style="width: ${percentPass}%"></div>
-                                            </div>
-                                        </div>`;
-                                    }).join('')}
+                                <h4 class="font-bold text-textPrimary flex items-center gap-3 mb-8 uppercase tracking-tight"><i class="ph-bold ph-medal text-warning text-2xl"></i> 10 Siswa Terbaik (${activePeriodDef.short})</h4>
+                                <div class="space-y-2 md:space-y-4">
+                                    ${rankings.map((s, i) => `
+                                    <div class="flex items-center gap-3 md:gap-6 p-3 md:p-5 bg-background/50 rounded-xl md:rounded-2xl border border-transparent hover:border-primary/20 transition-all">
+                                        <div class="w-8 h-8 md:w-10 md:h-10 flex items-center justify-center rounded-full font-bold text-xs md:text-sm ${i===0?'bg-amber-400 text-white':i===1?'bg-slate-300 text-white':i===2?'bg-amber-600 text-white':'bg-surface text-textSecondary border border-border'}">
+                                            ${i+1}
+                                        </div>
+                                        <div class="flex-1 font-bold text-textPrimary uppercase text-[10px] md:text-xs truncate">${s.nama}</div>
+                                        <div class="text-base md:text-xl font-black text-primary">${s.total}</div>
+                                    </div>`).join('')}
+                                </div>
+                            </div>
+                            <div class="space-y-8">
+                                <div class="glass-card p-5 md:p-10">
+                                    <h4 class="font-bold text-textPrimary uppercase tracking-tight mb-8">Statistik Ketuntasan (${activePeriodDef.short})</h4>
+                                    <div class="space-y-6">
+                                        ${state.settings.subjects.map(sub => {
+                                            const validSiswa = state.students.filter(s => {
+                                                const v = getEffectiveRawScore(s, sub.id, true, state.activePeriod);
+                                                return v !== undefined && v !== null && v !== '';
+                                            });
+                                            const totalValid = validSiswa.length;
+                                            
+                                            const countPass = validSiswa.filter(s => calcValue(getEffectiveRawScore(s, sub.id, true, state.activePeriod), sub.id, activeCfg) >= (activeCfg.kktp[sub.id]||75)).length;
+                                            const percentPass = totalValid ? (countPass / totalValid) * 100 : 0;
+                                            return `
+                                            <div>
+                                                <div class="flex justify-between items-end mb-2">
+                                                    <span class="text-[10px] font-bold uppercase text-textSecondary">${sub.label}</span>
+                                                    <span class="text-[10px] font-bold ${percentPass < 50 ? 'text-rose-500' : 'text-success'}">${countPass} / ${totalValid} Siswa Lulus</span>
+                                                </div>
+                                                <div class="w-full bg-border/50 h-2.5 rounded-full overflow-hidden">
+                                                    <div class="h-full ${percentPass < 50 ? 'bg-rose-400' : 'bg-success'} transition-all duration-1000" style="width: ${percentPass}%"></div>
+                                                </div>
+                                            </div>`;
+                                        }).join('')}
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1974,15 +2457,15 @@
                 let sortedStudents = [...state.students];
                 if (state.reportSortBy === 'peringkat') {
                     sortedStudents.sort((a,b) => {
-                        const totA = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(a, sub.id, state.reportUseFinalScore), sub.id), 0);
-                        const totB = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(b, sub.id, state.reportUseFinalScore), sub.id), 0);
+                        const totA = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(a, sub.id, state.reportUseFinalScore, state.activePeriod), sub.id, activeCfg), 0);
+                        const totB = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(b, sub.id, state.reportUseFinalScore, state.activePeriod), sub.id, activeCfg), 0);
                         return totB - totA;
                     });
                 } else {
                     sortedStudents.sort((a,b)=>a.nama.localeCompare(b.nama));
                 }
 
-                const totals = sortedStudents.map(s => state.settings.subjects.reduce((sum, sub) => sum + calcValue(getEffectiveRawScore(s, sub.id, state.reportUseFinalScore), sub.id), 0));
+                const totals = sortedStudents.map(s => state.settings.subjects.reduce((sum, sub) => sum + calcValue(getEffectiveRawScore(s, sub.id, state.reportUseFinalScore, state.activePeriod), sub.id, activeCfg), 0));
                 const maxTotal = Math.max(...totals, 1);
                 const minTotal = Math.min(...totals, 0);
 
@@ -2009,13 +2492,13 @@
                             </div>
                             <div class="text-center mb-4 shrink-0">
                                 <h4 class="text-[11pt] font-bold uppercase inline-block border-b-[1.5pt] border-black">${state.settings.judul}</h4>
-                                <p class="font-bold text-[9pt] uppercase mt-0.5">${state.settings.tipe_asesmen}</p>
+                                <p class="font-bold text-[9pt] uppercase mt-0.5">${activePeriodDef.short} • ${activeCfg.tipe_asesmen}</p>
                             </div>
                             <div class="mb-2 px-1 font-bold uppercase text-[8pt] flex justify-between shrink-0">
                                 <span>Sekolah: ${state.settings.instansi}</span>
                                 <span>Kelas: ${state.settings.kelas}</span>
                                 <span>TA: ${state.settings.tahun_ajaran}</span>
-                                <span>Semester: ${state.settings.semester}</span>
+                                <span>Semester: ${activeCfg.semester}</span>
                             </div>
                         ` : `
                             <div class="mb-2 px-1 font-bold uppercase text-[8pt] flex justify-between shrink-0 mt-4">
@@ -2027,7 +2510,7 @@
 
                         const tbodyHtml = pageStudents.map((s, idx) => {
                             const actualIdx = startIndex + idx + 1;
-                            const totalVal = state.settings.subjects.reduce((a, b) => a + calcValue(getEffectiveRawScore(s, b.id, state.reportUseFinalScore), b.id), 0);
+                            const totalVal = state.settings.subjects.reduce((a, b) => a + calcValue(getEffectiveRawScore(s, b.id, state.reportUseFinalScore, state.activePeriod), b.id, activeCfg), 0);
                             
                             let colorStyle = "";
                             let colorClass = "bg-slate-50";
@@ -2044,11 +2527,11 @@
                                 <td class="p-0.5 border-r border-black text-center">${actualIdx}</td>
                                 <td class="p-0.5 border-r border-black uppercase pl-2 whitespace-nowrap overflow-hidden text-ellipsis">${s.nama}</td>
                                 ${state.settings.subjects.map(sub => {
-                                    const rawData = getEffectiveRawScore(s, sub.id, state.reportUseFinalScore);
+                                    const rawData = getEffectiveRawScore(s, sub.id, state.reportUseFinalScore, state.activePeriod);
                                     const isBelumDiinput = rawData === undefined || rawData === null || rawData === '';
-                                    const v = calcValue(rawData, sub.id);
-                                    const isLow = !isBelumDiinput && v < (state.settings.kktp[sub.id] || 75);
-                                    return `<td class="p-0.5 border-r border-black text-center ${isLow ? 'text-red-600 font-bold italic' : ''}">${isBelumDiinput ? '-' : formatVal(rawData, sub.id)}</td>`;
+                                    const v = calcValue(rawData, sub.id, activeCfg);
+                                    const isLow = !isBelumDiinput && v < (activeCfg.kktp[sub.id] || 75);
+                                    return `<td class="p-0.5 border-r border-black text-center ${isLow ? 'text-red-600 font-bold italic' : ''}">${isBelumDiinput ? '-' : formatVal(rawData, sub.id, activeCfg)}</td>`;
                                 }).join('')}
                                 <td class="p-0.5 text-center font-bold ${colorClass}" style="${colorStyle}">${totalVal.toFixed(1).replace(/\.0$/, '')}</td>
                             </tr>`;
@@ -2097,12 +2580,15 @@
                 container.innerHTML = `
                     <div class="space-y-6 flex flex-col h-full animate-fade-in">
                         <div class="flex flex-col gap-4 no-print border-b border-border pb-4">
-                            <div class="flex items-center gap-2 text-primary">
-                                <i class="ph-bold ph-info"></i>
-                                <span class="text-[10px] font-bold uppercase">A4 Landscape - Maksimal 20 data per halaman</span>
+                            <div class="flex flex-wrap items-center justify-between gap-3">
+                                <div class="flex items-center gap-2 text-primary">
+                                    <i class="ph-bold ph-info"></i>
+                                    <span class="text-[10px] font-bold uppercase">A4 Landscape (${activePeriodDef.short}) - Maksimal 20 data per halaman</span>
+                                </div>
+                                ${renderPeriodSwitcher(false)}
                             </div>
                             <div class="flex flex-col sm:flex-row justify-between items-center gap-4">
-                                <div class="flex items-center gap-4">
+                                <div class="flex items-center gap-4 flex-wrap">
                                     <div class="flex bg-surface p-1 rounded-xl border border-border">
                                         <button onclick="setReportSort('abjad')" class="px-4 py-2 text-[10px] font-bold uppercase rounded-lg transition-all ${state.reportSortBy !== 'peringkat' ? 'bg-background shadow-soft text-textPrimary' : 'text-textSecondary hover:text-textPrimary'}">Abjad</button>
                                         <button onclick="setReportSort('peringkat')" class="px-4 py-2 text-[10px] font-bold uppercase rounded-lg transition-all ${state.reportSortBy === 'peringkat' ? 'bg-background shadow-soft text-textPrimary' : 'text-textSecondary hover:text-textPrimary'}">Peringkat</button>
@@ -2167,9 +2653,10 @@
             const appScale = document.getElementById('app-scale');
             if (appScale) appScale.innerHTML = 'html { font-size: 100%; }';
 
+            const pDef = getPeriodMetaDef(state.activePeriod);
             html2pdf().set({
                 margin: 0, 
-                filename: `Laporan_Asesmen_${state.settings.kelas.replace(/\s+/g, '_')}.pdf`,
+                filename: `Laporan_Asesmen_${pDef.short.replace(/\s+/g, '_')}_${state.settings.kelas.replace(/\s+/g, '_')}.pdf`,
                 image: { type: 'jpeg', quality: 1 },
                 html2canvas: { 
                     scale: 2, 
@@ -2208,6 +2695,8 @@
                 window.showToast("Belum ada data siswa", "error");
                 return;
             }
+            const pDef = getPeriodMetaDef(state.activePeriod);
+            const activeCfg = getPeriodConfig(state.activePeriod);
 
             let csvContent = "\ufeffNo;Nama Peserta Didik;";
             
@@ -2219,8 +2708,8 @@
             let sortedStudents = [...state.students];
             if (state.reportSortBy === 'peringkat') {
                 sortedStudents.sort((a,b) => {
-                    const totA = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(a, sub.id, state.reportUseFinalScore) || 0, sub.id), 0);
-                    const totB = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(b, sub.id, state.reportUseFinalScore) || 0, sub.id), 0);
+                    const totA = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(a, sub.id, state.reportUseFinalScore, state.activePeriod) || 0, sub.id, activeCfg), 0);
+                    const totB = state.settings.subjects.reduce((acc, sub) => acc + calcValue(getEffectiveRawScore(b, sub.id, state.reportUseFinalScore, state.activePeriod) || 0, sub.id, activeCfg), 0);
                     return totB - totA;
                 });
             } else {
@@ -2232,8 +2721,8 @@
                 let total = 0;
                 
                 state.settings.subjects.forEach(sub => {
-                    const rawData = getEffectiveRawScore(s, sub.id, state.reportUseFinalScore);
-                    const val = calcValue(rawData || 0, sub.id);
+                    const rawData = getEffectiveRawScore(s, sub.id, state.reportUseFinalScore, state.activePeriod);
+                    const val = calcValue(rawData || 0, sub.id, activeCfg);
                     total += val;
                     row += `${val.toFixed(1).replace(/\.0$/, '').replace('.', ',')};`; 
                 });
@@ -2246,7 +2735,7 @@
             const url = URL.createObjectURL(blob);
             const link = document.createElement("a");
             link.setAttribute("href", url);
-            link.setAttribute("download", `Data_Nilai_${state.settings.kelas.replace(/\s+/g, '_')}.csv`);
+            link.setAttribute("download", `Data_Nilai_${pDef.short.replace(/\s+/g, '_')}_${state.settings.kelas.replace(/\s+/g, '_')}.csv`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
@@ -2257,11 +2746,13 @@
         // --- EXCEL IMPORT/EXPORT CONTROL ---
         window.downloadExcelTemplate = () => {
             if (!state.students || state.students.length === 0) return window.showToast("Belum ada data siswa", "error");
+            const pDef = getPeriodMetaDef(state.activePeriod);
             
             const data = state.students.sort((a,b)=>a.nama.localeCompare(b.nama)).map((s, i) => {
                 let row = { 'No': i + 1, 'ID_Sistem': s.id, 'Nama Siswa': s.nama };
                 state.settings.subjects.forEach(sub => {
-                    row[sub.label] = s[sub.id] === undefined ? '' : s[sub.id];
+                    const rawVal = getRawScore(s, sub.id, state.activePeriod);
+                    row[sub.label] = rawVal === undefined ? '' : rawVal;
                 });
                 return row;
             });
@@ -2269,7 +2760,7 @@
             const ws = XLSX.utils.json_to_sheet(data);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, "Format_Nilai");
-            XLSX.writeFile(wb, `Template_Nilai_${state.settings.kelas.replace(/\s+/g, '_')}.xlsx`);
+            XLSX.writeFile(wb, `Template_Nilai_${pDef.short.replace(/\s+/g, '_')}_${state.settings.kelas.replace(/\s+/g, '_')}.xlsx`);
             window.showToast("Template Excel diunduh");
         };
 
@@ -2300,18 +2791,20 @@
 
                     json.forEach(row => {
                         const sid = row['ID_Sistem'];
-                        if(!sid) return; 
+                        const student = state.students.find(s => s.id === sid);
+                        if(!sid || !student) return; 
 
-                        const updateData = {};
+                        const rawOverrides = {};
                         for (const key in row) {
                             if (labelToIdMap[key]) {
-                                updateData[labelToIdMap[key]] = (row[key] === '' || row[key] === undefined) ? '' : parseFloat(row[key]) || 0;
+                                rawOverrides[labelToIdMap[key]] = (row[key] === '' || row[key] === undefined) ? '' : parseFloat(row[key]) || 0;
                             }
                         }
 
-                        if(Object.keys(updateData).length > 0) {
+                        if(Object.keys(rawOverrides).length > 0) {
                             const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'siswa', sid);
-                            batch.update(docRef, updateData);
+                            const payload = buildStudentUpdatePayload(student, state.activePeriod, { raw: rawOverrides });
+                            batch.update(docRef, payload);
                             updateCount++;
                         }
                     });
@@ -2383,6 +2876,11 @@
             }
         };
 
+        window.onSettingsPeriodChange = async (periodId) => {
+            await window.switchPeriod(periodId);
+            window.openModal('settings');
+        };
+
         window.openModal = (type) => {
             if (type === 'settings') {
                 const fields = [
@@ -2393,7 +2891,17 @@
                     {k:'nip_kepsek',l:'NIP Kepsek'}, {k:'wali_kelas',l:'Wali Kelas'},
                     {k:'nip_wali',l:'NIP Wali'}, {k:'tanggal_laporan',l:'Tanggal Laporan'}
                 ];
-                document.getElementById('settings-fields').innerHTML = fields.map(f => {
+                const periodPickerHtml = `
+                    <div class="col-span-1 md:col-span-2 bg-teal-50/70 border border-teal-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                            <p class="text-[10px] font-bold text-teal-800 uppercase tracking-wider">Periode Asesmen yang Dikonfigurasi</p>
+                            <p class="text-[11px] text-teal-700 font-medium">Skor Ideal & KKTP dapat diatur berbeda per periode (ASTS 1, ASAS 1, ASTS 2, ASAS 2).</p>
+                        </div>
+                        <select onchange="onSettingsPeriodChange(this.value)" class="px-4 py-2.5 bg-white border border-teal-300 rounded-xl font-bold text-xs text-teal-900 outline-none focus:border-teal-600">
+                            ${ASSESSMENT_PERIODS.map(p => `<option value="${p.id}" ${state.activePeriod === p.id ? 'selected' : ''}>${p.label}</option>`).join('')}
+                        </select>
+                    </div>`;
+                document.getElementById('settings-fields').innerHTML = periodPickerHtml + fields.map(f => {
                     if (f.k === 'semester') {
                         return `
                         <div>
